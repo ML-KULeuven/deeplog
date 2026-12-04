@@ -97,9 +97,9 @@ def compile_mvsdd(
         )
         reached.setdefault(variable, {})[position] = (leaf_symbol, leaf_id)
 
-    # Variable order is deterministic (by name) so repeated compilation produces
-    # identical vtrees.
-    order = sorted(reached, key=lambda variable: symbol_to_str(variable.name))
+    # The variables in the circuit's own leaf order, each at its first leaf, as the
+    # SDD compiler takes its own.
+    order = list(reached)
 
     # 2. Each variable takes one MV variable. Its reached values keep a position
     # each; every value no reachable leaf asserts collapses into a *single*

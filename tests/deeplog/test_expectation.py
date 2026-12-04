@@ -504,6 +504,120 @@ def test_an_expectation_in_mpe_is_its_most_probable_model(builder, body, value):
     torch.testing.assert_close(compiler.compile(formula)(), torch.tensor([[value]]))
 
 
+class _HeadsTails(Predicate):
+    """``c(X)`` over ``h, t``, weighed by the given probabilities."""
+
+    def __init__(self, atoms, weights):
+        super().__init__(atoms, (Domain.of(["h", "t"]),))
+        self._weights = torch.tensor(weights)
+
+    def forward_predicate(self, x):
+        return self._weights[x.long()]
+
+
+class _YWeight(Predicate):
+    """``v(Y)``: 0.6 and 0.3 for ``a`` and ``b``, which leave 0.1 missing."""
+
+    def __init__(self, atoms):
+        super().__init__(atoms, (Domain.of(["a", "b"]),))
+
+    def forward_predicate(self, x):
+        return torch.tensor([0.6, 0.3])[x.long()]
+
+
+class _Biased(Predicate):
+    """A binder's weight: 0.7 for ``a`` and 0.3 for ``b``."""
+
+    def __init__(self, atoms, domain):
+        super().__init__(atoms, (domain,))
+
+    def forward_predicate(self, x):
+        return torch.tensor([0.7, 0.3])[x.long()]
+
+
+# The expected values are ProbLog 2.3.0's MPE on the same disjunctions, observing the body.
+@pytest.mark.parametrize("builder", ["counted", "enumerated"])
+@pytest.mark.parametrize(
+    ("weights", "body", "value"),
+    [
+        ([0.2, 0.3], "not =(X,h)_boolean and not =(X,t)_boolean", 0.5),
+        ([0.2, 0.3], "=(X,h)_boolean or =(X,t)_boolean", 0.3),
+        ([0.5, 0.5], "not =(X,h)_boolean and not =(X,t)_boolean", 0.0),
+    ],
+)
+def test_a_missing_outcome_in_mpe_weighs_what_the_values_leave(
+    builder, weights, body, value
+):
+    """``0.2::h; 0.3::t.`` leaves 0.5 to neither, and ``0.5::h; 0.5::t.`` nothing (glab #160)."""
+    compiler = Compiler(
+        variables={("X",): Domain.of(["h", "t"])},
+        atom_builders={("c", 1, "mpe"): partial(_HeadsTails, weights=weights)},
+        aggregation_builders={
+            "counted": {},
+            "enumerated": {"expectation": enumeration},
+        }[builder],
+    )
+    formula = parse_formula(f"expectation(X; c(X)_mpe): {body}")
+
+    torch.testing.assert_close(compiler.compile(formula)(), torch.tensor([[value]]))
+
+
+@pytest.mark.parametrize(
+    ("body", "value"),
+    [
+        # w(a), times the most Y weighs, v(a): 0.2 * 0.6.
+        ("=(X,a)_boolean", 0.12),
+        # w(b) * v(b), against w(a) * v(a): 0.5 * 0.3 = 0.15 > 0.12.
+        ("=(X,a)_boolean or =(Y,b)_boolean", 0.15),
+        # w(b) times the most Y weighs, v(a): 0.5 * 0.6.
+        ("not =(X,a)_boolean", 0.3),
+        # X's missing outcome, 0.2, times v(a).
+        ("not =(X,a)_boolean and not =(X,b)_boolean and not =(X,c)_boolean", 0.12),
+        # w(a) times not v(a): Y's v(b) 0.3, not its missing 0.1.
+        ("=(X,a)_boolean and not =(Y,a)_boolean", 0.06),
+    ],
+)
+def test_counting_in_mpe_gives_the_most_probable_model_as_enumeration_does(body, value):
+    """A compiled circuit is smoothed first, as MPE is no neutral algebra.
+
+    ``w`` weighs ``a``, ``b`` and ``c`` 0.2, 0.5 and 0.1, leaving 0.2 missing, and
+    ``v`` weighs ``a`` and ``b`` 0.6 and 0.3, leaving 0.1.
+    """
+    weights = {("w", 1, "mpe"): _SubWeight, ("v", 1, "mpe"): _YWeight}
+    formula = f"expectation(X, Y; w(X)_mpe times v(Y)_mpe): {body}"
+    for builders in ({}, {"expectation": enumeration}):
+        compiler = Compiler(
+            variables={("X",): _ABC, ("Y",): Domain.of(["a", "b"])},
+            atom_builders=weights,
+            aggregation_builders=builders,
+        )
+        torch.testing.assert_close(
+            compiler.compile(parse_formula(formula))(), torch.tensor([[value]])
+        )
+
+
+def test_an_expectation_in_mpe_is_counted_not_enumerated():
+    """Over twelve binders, enumeration would weigh 3 ** 12 assignments; counting builds
+    no enumerating module, and every binder chooses its better value, 0.7."""
+    binders = [f"X{i}" for i in range(12)]
+    domain = Domain.of(["a", "b"])
+    compiler = Compiler(
+        variables={(b,): domain for b in binders},
+        atom_builders={
+            (f"w{i}", 1, "mpe"): partial(_Biased, domain=domain)
+            for i in range(len(binders))
+        },
+    )
+    distribution = " times ".join(f"w{i}({b})_mpe" for i, b in enumerate(binders))
+    body = " and ".join(f"(=({b},a)_boolean or =({b},b)_boolean)" for b in binders)
+    module = compiler.compile(
+        parse_formula(f"expectation({', '.join(binders)}; {distribution}): {body}")
+    )
+
+    assert not any(isinstance(m, ExpectationModule) for m in module.modules())
+    torch.testing.assert_close(module(), torch.tensor([[0.7 ** len(binders)]]))
+
+
 @pytest.mark.parametrize("builder", ["counted", "enumerated"])
 def test_a_binder_the_body_never_tests_weighs_one(builder):
     """Its named values and its missing value together weigh one."""

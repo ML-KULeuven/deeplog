@@ -459,3 +459,31 @@ def test_a_compiled_conjunction_reads_only_its_atoms(variables):
         with_structure(("digit", ("i1",), ("0",)), "probability"),
         with_structure(("rain",), "probability"),
     }
+
+
+def test_the_variables_follow_the_circuits_leaf_order_not_their_names():
+    """``a(i)`` equals ``b(i)`` for some ``i`` compiles to a diagram linear in the pairs.
+
+    The variables are ordered as their leaves entered the circuit: ``a(0)``,
+    ``b(0)``, ``a(1)``, ... By name every ``a`` comes before every ``b``, and a
+    right-linear vtree over that order remembers which value each ``a`` took:
+    ``3^n`` nodes where these are ``O(n)``.
+    """
+    pairs = 8
+    code = "".join(
+        f"a({i},{v}).\nb({i},{v}).\np :- a({i},{v}), b({i},{v}).\n"
+        for i in range(pairs)
+        for v in ("x", "y")
+    )
+    variables = {}
+    for i in range(pairs):
+        for name in ("a", "b"):
+            variables |= _variable(
+                (name, (str(i),)), (name, (str(i),), OPEN), ["x", "y", "z"]
+            )
+    (proof,) = _ground(code + "?- p.", {("a", 2), ("b", 2)}).values()
+
+    (counted,) = _count(proof, variables=variables)
+    nodes = sum(1 for _ in counted.circuit._iter_topological([counted.node]))
+
+    assert nodes < 40 * pairs

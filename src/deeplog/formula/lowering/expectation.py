@@ -6,18 +6,18 @@ binders ``X``, distributed as ``P``. ``P`` is a product, in its algebra, of
 factors. The binders one factor mentions are one variable, and so are binders
 factors join; the product of a variable's factors weighs each combination of
 its binders' values. Where the algebra has a complement, a variable has one more
-outcome, *missing*: no named value, weighing the complement of the named
-values' total, where every leaf over its binders is false. The named values'
-weights therefore need not sum to one; the mass they leave is the missing
-outcome's, as ProbLog reads an annotated disjunction whose probabilities sum
-below one. They must not sum above one. A factor that mentions no binder scales
+outcome, *missing*: no named value, weighing what the named values leave
+(:func:`~deeplog.module.aggregation_modules.missing_weight`), where every leaf
+over its binders is false. The named values' weights therefore need not sum to
+one; the mass they leave is the missing outcome's, as ProbLog reads an annotated
+disjunction whose probabilities sum below one. They must not sum above one. A factor that mentions no binder scales
 the expectation, and every binder needs a factor. Without ``P``, the binders are
 independent variables in probability: each binder ``V`` has the factor
 ``'V'(V)``, so its value ``v`` weighs as the ground atom ``'V'(v)``, an input of
 the compiled module.
 
-:func:`weighted_model_count` computes it by knowledge compilation in probability
-and log-probability, and :func:`enumeration` by evaluating every assignment.
+:func:`weighted_model_count` computes it by knowledge compilation in probability,
+log-probability and MPE, and :func:`enumeration` by evaluating every assignment.
 They give the same number wherever both apply: counting enumerates what it
 cannot count, and every expectation in another algebra. :func:`sampling`
 returns a builder that estimates it from drawn assignments instead.
@@ -39,15 +39,19 @@ from torch import Tensor
 
 from ...algebraic import BOOLEAN
 from ...algebraic import LOGPROBABILITY
+from ...algebraic import MPE
 from ...algebraic import PROBABILITY
 from ...algebraic import Algebra
 from ...algebraic import AlgebraicStructure
+from ...algebraic import NeutralAlgebra
 from ...algebraic import Semiring
 from ...circuit.circuit import Circuit
 from ...circuit.knowledge_compilation.dispatch import compiler_installed
 from ...circuit.knowledge_compilation.dispatch import knowledge_compile
+from ...circuit.transform import smooth_circuit
 from ...module.aggregation_modules import ExpectationModule
 from ...module.aggregation_modules import WeightedVariable
+from ...module.aggregation_modules import missing_weight
 from ...module.deeplog_module import DeepLogModule
 from ...symbol import Symbol
 from ...symbol import apply_substitution
@@ -89,13 +93,16 @@ def weighted_model_count(
 
     An expectation is counted when its body is a boolean circuit lump, every leaf
     of which tests one of its binders for a named value of the binder's domain,
-    and its distribution, in probability or log-probability, is a product of
+    and its distribution, in probability, log-probability or MPE, is a product of
     atoms, one for each binder and mentioning only that binder, as an argument. The leaf testing ``V`` for
     ``v`` then weighs as ``V``'s factor with ``v`` substituted, which its
     predicate reads as ``V`` holding ``v``, since the argument's sort is ``V``'s
     domain. Expectations over one circuit,
     counted into one algebra, whose factors agree on the binders they share, are
-    one group, and each group takes one knowledge compilation. A group reaching
+    one group, and each group takes one knowledge compilation. Outside a
+    :class:`~deeplog.algebraic.NeutralAlgebra`, such as MPE, the compiled circuit
+    is smoothed (:func:`~deeplog.circuit.transform.smooth_circuit`), so it still
+    weighs every assignment. A group reaching
     two values of one binder compiles with mv-sdd, which ``pydeeplog[mvsdd]``
     installs. Every other expectation, and every one in a group whose knowledge
     compiler is not installed, is enumerated (:func:`enumeration`).
@@ -208,7 +215,7 @@ def sampling(
 
 
 # The algebras in which an expectation is counted, by identity.
-_COUNTED: tuple[Algebra, ...] = (PROBABILITY, LOGPROBABILITY)
+_COUNTED: tuple[Algebra, ...] = (PROBABILITY, LOGPROBABILITY, MPE)
 
 
 @dataclass
@@ -441,7 +448,13 @@ class _Tests:
 
 
 def _count(group: _Group, lowering: Lowering) -> dict[int, tuple[DeepLogModule, int]]:
-    """The module counting every member of ``group``, and each member's column."""
+    """The module counting every member of ``group``, and each member's column.
+
+    Outside a :class:`~deeplog.algebraic.NeutralAlgebra` a variable's outcomes do
+    not total one, so the compiled circuit is smoothed first, and each member's
+    count is multiplied by the sum of the outcomes of every binder of it the
+    count leaves out: in MPE, the best outcome of a binder its body never tests.
+    """
     roots = group.roots
     algebra = group.algebra
     assert isinstance(algebra, Algebra)
@@ -454,32 +467,68 @@ def _count(group: _Group, lowering: Lowering) -> dict[int, tuple[DeepLogModule, 
         structure=algebra,
         leaf_mapping=leaf,
     )
-    # The totals are lumps of one circuit; their complements cannot be, since a
-    # compiled circuit only complements a leaf.
-    totals = _constructed(
-        [
-            reduce(
-                partial(BinaryOp, algebra.sum),
-                (Atom(weight(("=", binder, v))) for v in domain.values),
-            )
+    finals = {id(node): node_map[body.node] for node, body in group.members}
+    if not isinstance(algebra, NeutralAlgebra):
+        outcomes = {
+            binder: [leaf(("=", binder, v)) for v in (*domain.values, _MISSING)]
             for binder, domain in group.domains.items()
-        ],
-        algebra,
-    )
+        }
+        compiled = list(dict.fromkeys(finals.values()))
+        counted, smoothed = smooth_circuit(counted, compiled, list(outcomes.values()))
+        finals = {
+            id(node): _covered(
+                counted, algebra, smoothed[finals[id(node)]], node.binders, outcomes
+            )
+            for node, _ in group.members
+        }
+    # The missing weights' sums are lumps of one circuit; their complements cannot
+    # be, since a compiled circuit only complements a leaf.
+    factory = CircuitFactory({algebra.name: algebra})
+
+    def apply(operator: str, *operands: FormulaNode) -> FormulaNode:
+        if len(operands) == 1:
+            return UnaryOp(operator, *operands)
+        return factory.create_binary_node(operator, *operands)
+
     feeders: dict[Symbol, FormulaNode] = {}
-    for (binder, domain), total in zip(group.domains.items(), totals, strict=True):
-        for value in domain.values:
-            feeders[leaf(("=", binder, value))] = Atom(weight(("=", binder, value)))
-        feeders[leaf(("=", binder, _MISSING))] = UnaryOp(algebra.negation, total)
+    for binder, domain in group.domains.items():
+        named = [Atom(weight(("=", binder, value))) for value in domain.values]
+        for value, atom in zip(domain.values, named, strict=True):
+            feeders[leaf(("=", binder, value))] = atom
+        feeders[leaf(("=", binder, _MISSING))] = missing_weight(
+            algebra, [fold(atom, factory) for atom in named], apply
+        )
     # Knowledge compilation is canonical, so equivalent bodies count to one node.
-    counts = list(dict.fromkeys(node_map[root] for root in roots))
+    counts = list(dict.fromkeys(finals.values()))
     reached = set(counted.reachable_symbol_names(counts))
     fed = tuple((name, feeder) for name, feeder in feeders.items() if name in reached)
     module = lowering.lower(*(CircuitNode(counted, count, fed) for count in counts))
     return {
-        id(node): (module, counts.index(node_map[body.node]))
-        for node, body in group.members
+        id(node): (module, counts.index(finals[id(node)])) for node, _ in group.members
     }
+
+
+def _covered(
+    circuit: Circuit,
+    algebra: Algebra,
+    count: int,
+    binders: Sequence[Symbol],
+    outcomes: dict[Symbol, list[Symbol]],
+) -> int:
+    """``count`` times the sum of the outcomes of each of ``binders`` it never reaches.
+
+    A counted leaf names its binder (:func:`_weight_leaf`).
+    """
+    reached = {
+        unwrap_structure(name)[1][1] for name in circuit.reachable_leaf_names([count])
+    }
+    times = circuit.get_operator(algebra.product)
+    plus = circuit.get_operator(algebra.sum)
+    for binder in binders:
+        if binder not in reached:
+            summed = reduce(plus, (circuit.get_leaf_node(o) for o in outcomes[binder]))
+            count = times(count, summed)
+    return count
 
 
 def _weight(factors: dict[Symbol, Symbol], structure: str, leaf: Symbol) -> Symbol:

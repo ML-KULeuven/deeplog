@@ -144,6 +144,11 @@ adds and the operator that carries it:
   target's product whatever the two call it.
 * :class:`~deeplog.algebraic.Algebra` — extends ``Semiring`` with a
   ``negation`` role, which is also mapped automatically.
+* :class:`~deeplog.algebraic.NeutralAlgebra`: an ``Algebra`` whose complement
+  completes its sum, ``x ⊕ ¬x = 1``, so a variable's outcomes total one.
+  Counting an expectation compiles its body into a circuit that may leave a
+  variable out of a branch; in a neutral algebra that changes no value, and in
+  any other the circuit is smoothed first, as algebraic model counting requires.
 * :class:`~deeplog.algebraic.Semifield` — a ``Semiring`` whose product is
   invertible. Declaring that axiom is what defines division: the class registers
   a ``division`` operator (``divide``, computed by ``division_fn``), so a
@@ -151,13 +156,14 @@ adds and the operator that carries it:
   independent of ``Algebra`` — an invertible product says nothing about a
   complement — so a structure can be either, both, or neither.
 
-``BOOLEAN`` is an ``Algebra``. ``PROBABILITY`` and ``LOGPROBABILITY`` are both
-``Algebra`` and ``Semifield``, which is what makes a conditional probability
-``E[q and e] divide E[e]`` an ordinary formula rather than a special construct;
-``LOGPROBABILITY`` divides by subtracting, because that is what division is in
-log space. ``GODEL`` is an ``Algebra`` too: the minimum distributes over the
-maximum. ``PRODUCT`` and ``LUKASIEWICZ`` are plain structures, because their
-``and`` does not distribute over their ``or``, so a formula over them is
+``BOOLEAN`` is a ``NeutralAlgebra``. ``PROBABILITY`` and ``LOGPROBABILITY`` are
+both ``NeutralAlgebra`` and ``Semifield``, which is what makes a conditional
+probability ``E[q and e] divide E[e]`` an ordinary formula rather than a special
+construct; ``LOGPROBABILITY`` divides by subtracting, because that is what
+division is in log space. ``MPE`` is an ``Algebra`` and a ``Semifield`` but not
+neutral, since ``max(x, 1 - x)`` falls below one. ``GODEL`` is an ``Algebra``
+too: the minimum distributes over the maximum. ``PRODUCT`` and ``LUKASIEWICZ``
+are plain structures, because their ``and`` does not distribute over their ``or``, so a formula over them is
 evaluated as it is written. Custom structures use whichever classes provide
 the roles they have. An operator's function applies element by element: it
 receives its operands as tensors of one shape and computes each entry of its

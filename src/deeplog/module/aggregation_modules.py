@@ -5,12 +5,15 @@ from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from functools import reduce
 
 import torch
 
 from ..algebraic import AggregationFn
 from ..algebraic import Algebra
+from ..algebraic import NeutralAlgebra
+from ..algebraic import Semifield
 from ..algebraic import Semiring
 from ..shape import Shape
 from ..shape import SymTensor
@@ -200,14 +203,40 @@ class WeightedVariable:
     ``factor`` weighs each: a module with one column that reads the inputs, or
     ``None`` for a weight of one. A variable with no input has one outcome. With
     ``presences``, one symbol per input, the variable has one more outcome,
-    *missing*, weighing the complement of the named outcomes' total; there each
-    presence reads zero and each input its first row.
+    *missing*, weighing what the named outcomes leave (:func:`missing_weight`);
+    there each presence reads zero and each input its first row.
     """
 
     inputs: tuple[Symbol, ...]
     domains: tuple[torch.Tensor, ...]
     factor: DeepLogModule | None
     presences: tuple[Symbol, ...] = ()
+
+
+def missing_weight[T](
+    algebra: Algebra, weights: Sequence[T], apply: Callable[..., T]
+) -> T:
+    """The weight of a variable's missing outcome: what its named outcomes leave.
+
+    In a :class:`~deeplog.algebraic.NeutralAlgebra`, and in an algebra without a
+    division, it is the complement of their sum, ``¬(w₁ ⊕ … ⊕ wₙ)``. In any
+    other, each named outcome takes its share of what those before it leave, by
+    the chain rule: ``l₁ = ¬w₁`` and ``lᵢ = lᵢ₋₁ ⊗ ¬(wᵢ ⊘ lᵢ₋₁)``, which in
+    :data:`~deeplog.algebraic.MPE` is ``1 - (w₁ + … + wₙ)``.
+
+    Args:
+        algebra: The algebra of ``weights``.
+        weights: The named outcomes' weights, at least one.
+        apply: ``apply(operator, *operands)`` applies the operator ``algebra``
+            names ``operator`` to ``operands``.
+    """
+    if isinstance(algebra, NeutralAlgebra) or not isinstance(algebra, Semifield):
+        return apply(algebra.negation, reduce(partial(apply, algebra.sum), weights))
+    left = apply(algebra.negation, weights[0])
+    for weight in weights[1:]:
+        share = apply(algebra.division, weight, left)
+        left = apply(algebra.product, left, apply(algebra.negation, share))
+    return left
 
 
 class ExpectationModule(DeepLogModule):
@@ -355,9 +384,15 @@ class ExpectationModule(DeepLogModule):
             weights = weights.expand(batch * named, -1).reshape(batch, named)
         if not variable.presences:
             return weights
-        assert isinstance(self.algebra, Algebra)
-        total = reduce(self.algebra.sum_fn, weights.unbind(dim=1))
-        missing = self.algebra.negation_fn(total)
+        algebra = self.algebra
+        assert isinstance(algebra, Algebra)
+
+        def apply(operator: str, *operands: torch.Tensor) -> torch.Tensor:
+            fn = algebra.get_operator_fn(operator)
+            assert fn is not None
+            return fn(*operands)
+
+        missing = missing_weight(algebra, weights.unbind(dim=1), apply)
         return torch.cat([weights, missing.unsqueeze(1)], dim=1)
 
     def _feed(self, i: int, outcomes: torch.Tensor) -> list[torch.Tensor]:

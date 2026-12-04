@@ -368,18 +368,39 @@ class Semifield(Semiring):
 
 
 @dataclass(kw_only=True, eq=False)
+class NeutralAlgebra(Algebra):
+    """An algebra whose complement completes its sum: ``x ⊕ ¬x = 1``.
+
+    A variable's outcomes then total one, so a circuit that leaves a variable
+    out of a branch, or weighs a value's complement as the complement of its
+    weight, still sums over every assignment: algebraic model counting's
+    neutral sum (Kimmig, Van den Broeck and De Raedt, 2017). A circuit compiled
+    into an algebra that lacks it, such as :data:`MPE`, is smoothed instead
+    (:func:`~deeplog.circuit.knowledge_compile`).
+    """
+
+
+@dataclass(kw_only=True, eq=False)
 class _ComplementedSemifield(Algebra, Semifield):
-    """The combination :data:`PROBABILITY`, :data:`LOGPROBABILITY` and :data:`MPE` share.
+    """The combination :data:`MPE` is: a complement and an invertible product.
 
     Private: it names no new axiom, so it is not a rung of the taxonomy — it
     exists because Python reifies an axiom set as a type.
     """
 
 
+@dataclass(kw_only=True, eq=False)
+class _NeutralSemifield(NeutralAlgebra, Semifield):
+    """The combination :data:`PROBABILITY` and :data:`LOGPROBABILITY` share.
+
+    Private for the same reason as :class:`_ComplementedSemifield`.
+    """
+
+
 #: The two truth values under ``and`` / ``or`` / ``not``, with ``false`` as zero
 #: and ``true`` as one, aggregated by ``exists`` and ``forall``. The structure a
 #: formula is written in before any reading is put on it.
-BOOLEAN = Algebra(
+BOOLEAN = NeutralAlgebra(
     name="boolean",
     values=(FalseSymbol, TrueSymbol),
     constant_fn=_boolean_constant_fn,
@@ -397,7 +418,7 @@ BOOLEAN = Algebra(
 #: Probabilities in ``[0, 1]`` under ``times`` and ``plus``, with ``negate`` the
 #: complement ``1 - p``, aggregated by ``sum``. Its product is invertible, which is
 #: what a conditional needs to divide by its evidence.
-PROBABILITY = _ComplementedSemifield(
+PROBABILITY = _NeutralSemifield(
     name="probability",
     product="times",
     product_fn=_times,
@@ -411,7 +432,7 @@ PROBABILITY = _ComplementedSemifield(
 #: :data:`PROBABILITY` in log space, where a product adds and a sum is
 #: ``logaddexp``, so ``sum`` aggregates by log-sum-exp. Zero is ``-inf`` and one
 #: is ``0``.
-LOGPROBABILITY = _ComplementedSemifield(
+LOGPROBABILITY = _NeutralSemifield(
     name="logprobability",
     zero=("-inf",),
     one=("0",),
@@ -430,7 +451,8 @@ LOGPROBABILITY = _ComplementedSemifield(
 #: knowledge-compiled formula reaches it through the ordinary transform rather
 #: than through a compile-time override — ``max`` in place of a sum keeps the
 #: single best explanation where ``plus`` would total them all, and ``sum``
-#: aggregates by it too.
+#: aggregates by it too. It is no :class:`NeutralAlgebra`: ``max(x, 1 - x)`` is
+#: below one.
 MPE = _ComplementedSemifield(
     name="mpe",
     product="times",

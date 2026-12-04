@@ -23,6 +23,7 @@ from deeplog.algebraic import PRODUCT
 from deeplog.algebraic import REAL
 from deeplog.algebraic import Algebra
 from deeplog.algebraic import AlgebraicStructure
+from deeplog.algebraic import NeutralAlgebra
 from deeplog.algebraic import Semifield
 from deeplog.algebraic import Semiring
 from deeplog.algebraic import get_algebraic_structure
@@ -480,6 +481,26 @@ def test_probability_is_both_an_algebra_and_a_semifield():
     assert isinstance(PROBABILITY, Semifield)
     assert isinstance(LOGPROBABILITY, Algebra)
     assert isinstance(LOGPROBABILITY, Semifield)
+
+
+@pytest.mark.parametrize(
+    ("structure", "values"),
+    [
+        (PROBABILITY, [0.0, 0.2, 0.5, 0.9, 1.0]),
+        (LOGPROBABILITY, [-math.inf, -2.0, -0.5, -0.1, 0.0]),
+        (BOOLEAN, [0.0, 1.0]),
+        (MPE, [0.0, 0.2, 0.5, 0.9, 1.0]),
+        (GODEL, [0.0, 0.2, 0.5, 0.9, 1.0]),
+    ],
+    ids=lambda value: getattr(value, "name", ""),
+)
+def test_a_neutral_algebra_is_one_whose_complement_completes_its_sum(structure, values):
+    """``x ⊕ ¬x = 1``: ``p + (1 - p)`` and ``x or not x`` are one, ``max(x, 1 - x)`` is not."""
+    x = torch.tensor(values, dtype=torch.float64)
+    one = torch.full_like(x, structure.get_constant_value(structure.one))
+    completes = torch.allclose(structure.sum_fn(x, structure.negation_fn(x)), one)
+
+    assert completes == isinstance(structure, NeutralAlgebra)
 
 
 def test_boolean_is_an_algebra_but_not_a_semifield():

@@ -1,12 +1,14 @@
 #  Copyright (c) 2024-2026. KU Leuven
-"""Transform a circuit from one algebraic structure to another."""
+"""Rewrite a circuit: into another algebraic structure, or into a smooth circuit."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Sequence
+from functools import reduce
 from typing import TYPE_CHECKING
 
+from ..algebraic import Algebra
 from ..algebraic import AlgebraicStructure
 from ..algebraic import get_algebraic_structure
 from ..formula.deeplogformulafactory import DeepLogFormulaFactory
@@ -257,3 +259,141 @@ class CircuitAlgebra(DeepLogFormulaFactory[int]):
             f"{type(self).__name__} folds circuit nodes; it is already inside "
             f"the circuit a lump would embed."
         )
+
+
+def smooth_circuit(
+    source: Circuit, roots: list[int], variables: Sequence[Sequence[Symbol]]
+) -> tuple[Circuit, dict[int, int]]:
+    """Rewrite a deterministic, decomposable circuit into a smooth one.
+
+    ``variables`` lists each variable's outcomes, every one of them, by the leaf
+    standing for it. A leaf of none of them is a two-valued variable of its own,
+    whose other outcome is its complement. In the rewrite, every child of a sum
+    mentions the same variables: a child that leaves one out is multiplied by the
+    sum of that variable's outcomes. The complement of an outcome becomes the sum
+    of its variable's other outcomes.
+
+    In a :class:`~deeplog.algebraic.NeutralAlgebra` a variable's outcomes total
+    one and an outcome's complement is the others' total, so the rewrite changes
+    no value. In another algebra, such as :data:`~deeplog.algebraic.MPE`, a
+    deterministic, decomposable circuit sums over the assignments of the
+    variables it mentions only once it is smooth (Kimmig, Van den Broeck and De
+    Raedt, *Algebraic model counting*, 2017), and the rewrite is what makes it
+    so. The circuit's structure must be a :class:`~deeplog.algebraic.Algebra`,
+    and it must complement leaves only, as a knowledge-compiled circuit does.
+
+    Returns:
+        ``(new_circuit, node_map)``, as :func:`transform_circuit` returns.
+
+    Raises:
+        ValueError: If the structure has no complement, or the circuit
+            complements anything but a leaf.
+    """
+    structure = source.structure
+    if not isinstance(structure, Algebra):
+        raise ValueError(
+            f"Smoothing a circuit sums a variable's outcomes, one of which may be "
+            f"a complement, which '{structure.name}' does not declare."
+        )
+    target = Circuit(structure)
+    smoothing = _SmoothingAlgebra(target, structure, variables)
+    return target, fold_circuit(source, roots, smoothing)
+
+
+class _SmoothingAlgebra(CircuitAlgebra):
+    """Builds a smooth copy of a circuit in ``target``, node by node.
+
+    It records the variables each node it builds mentions, each variable named
+    by the tuple of its outcomes' bare leaves. The circuit's own structure is the
+    target's, so operators and atoms cross unrenamed.
+    """
+
+    def __init__(
+        self, target: Circuit, structure: Algebra, variables: Sequence[Sequence[Symbol]]
+    ) -> None:
+        """Build into ``target``, whose structure ``structure`` is."""
+        super().__init__(target, structure)
+        self._structure = structure
+        self._order: dict[tuple[Symbol, ...], int] = {}
+        self._variable: dict[Symbol, tuple[Symbol, ...]] = {}
+        for outcomes in variables:
+            bare = tuple(_bare(outcome) for outcome in outcomes)
+            self._order[bare] = len(self._order)
+            for outcome in bare:
+                self._variable[outcome] = bare
+        self._mentions: dict[int, frozenset[tuple[Symbol, ...]]] = {}
+        self._totals: dict[tuple[Symbol, ...], int] = {}
+
+    def create_atom(self, atom: Symbol) -> int:
+        """The leaf or constant ``atom`` names."""
+        node = self._target.get_leaf_node(atom)
+        leaf = self._target.get_leaf_name(node)
+        self._mentions[node] = (
+            frozenset() if leaf is None else frozenset((self._of(leaf),))
+        )
+        return node
+
+    def create_unary_node(self, operator: str, operand: int) -> int:
+        """The complement of a leaf, as the sum of its variable's other outcomes."""
+        if operator != self._structure.negation:
+            raise ValueError(f"A smoothed circuit has no unary '{operator}'.")
+        leaf = self._target.get_leaf_name(operand)
+        if leaf is None:
+            raise ValueError("Smoothing needs a circuit that complements leaves only.")
+        variable = self._of(leaf)
+        if len(variable) == 1:
+            node = self._operator(operator)(operand)
+        else:
+            node = reduce(
+                self._operator(self._structure.sum),
+                (self._target.get_leaf_node(o) for o in variable if o != leaf),
+            )
+        self._mentions[node] = frozenset((variable,))
+        return node
+
+    def create_binary_node(self, operator: str, lhs: int, rhs: int) -> int:
+        """A product as it is; a sum whose children first cover each other's variables."""
+        mentioned = self._mentions[lhs] | self._mentions[rhs]
+        if operator == self._structure.sum:
+            lhs, rhs = self._cover(lhs, mentioned), self._cover(rhs, mentioned)
+        elif operator != self._structure.product:
+            raise ValueError(f"A smoothed circuit has no binary '{operator}'.")
+        node = self._operator(operator)(lhs, rhs)
+        self._mentions[node] = mentioned
+        return node
+
+    def _cover(self, node: int, variables: frozenset[tuple[Symbol, ...]]) -> int:
+        """``node`` times the total of each of ``variables`` it does not mention."""
+        for variable in sorted(variables - self._mentions[node], key=self._rank):
+            node = self._operator(self._structure.product)(node, self._total(variable))
+        self._mentions[node] = variables
+        return node
+
+    def _total(self, variable: tuple[Symbol, ...]) -> int:
+        """The sum of ``variable``'s outcomes, built once."""
+        if variable not in self._totals:
+            plus = self._operator(self._structure.sum)
+            if len(variable) == 1:
+                leaf = self._target.get_leaf_node(variable[0])
+                total = plus(leaf, self._operator(self._structure.negation)(leaf))
+            else:
+                total = reduce(plus, (self._target.get_leaf_node(o) for o in variable))
+            self._totals[variable] = total
+            self._mentions[total] = frozenset((variable,))
+        return self._totals[variable]
+
+    def _of(self, leaf: Symbol) -> tuple[Symbol, ...]:
+        """The variable ``leaf`` is an outcome of: its own, if it is in none."""
+        return self._variable.get(leaf, (leaf,))
+
+    def _rank(self, variable: tuple[Symbol, ...]) -> tuple[int, str]:
+        """Order variables as given, then lone leaves by name, so rewrites are stable."""
+        return self._order.get(variable, len(self._order)), str(variable)
+
+    def _operator(self, operator: str) -> Callable[..., int]:
+        return self._target.get_operator(operator)
+
+
+def _bare(symbol: Symbol) -> Symbol:
+    """``symbol`` without its structure tag."""
+    return unwrap_structure(symbol) if is_structure_wrapped(symbol) else symbol

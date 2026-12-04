@@ -15,6 +15,7 @@ from .algebraic import PRODUCT
 from .algebraic import REAL
 from .algebraic import Algebra
 from .algebraic import AlgebraicStructure
+from .algebraic import NeutralAlgebra
 from .algebraic import Semifield
 from .algebraic import Semiring
 from .formula.ast import Aggregation
@@ -108,6 +109,7 @@ __all__ = [
     "Semiring",
     "Semifield",
     "Algebra",
+    "NeutralAlgebra",
     "BOOLEAN",
     "PROBABILITY",
     "LOGPROBABILITY",

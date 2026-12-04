@@ -8,6 +8,7 @@ from deeplog.algebraic import AlgebraicStructure
 from deeplog.algebraic import Semiring
 from deeplog.circuit import Circuit
 from deeplog.circuit import knowledge_compile
+from deeplog.circuit.transform import smooth_circuit
 from deeplog.circuit.transform import transform_circuit
 from deeplog.formula.ast import CircuitNode
 from deeplog.formula.circuit_node import transform_nodes
@@ -533,3 +534,62 @@ class TestFunctional:
         module = target.to_module({nmap[root]: ("result",)})
         output = module(torch.tensor([[0.42]], dtype=torch.float32))
         assert output[0].item() == pytest.approx(0.42, rel=1e-5)
+
+
+def _evaluate(circuit, root, values):
+    """``root``'s value, each leaf fed its value by name."""
+    module = circuit.to_module({root: ("result",)})
+    names = [symbol[1] for symbol in module.get_input_shape().array.flat]
+    return float(module(torch.tensor([[values[name] for name in names]])))
+
+
+class TestSmoothing:
+    """A smooth circuit sums over every assignment in any algebra (Kimmig et al., 2017)."""
+
+    @staticmethod
+    def _a_or_b(structure):
+        """``a ∨ b`` as knowledge compilation writes it, ``a ∨ (¬a ∧ b)``: not smooth."""
+        circuit = Circuit(structure)
+        a = circuit.get_leaf_node(("a",))
+        b = circuit.get_leaf_node(("b",))
+        plus, times = circuit.get_operator("plus"), circuit.get_operator("times")
+        return circuit, plus(a, times(circuit.get_operator("negate")(a), b))
+
+    def test_a_smoothed_circuit_in_mpe_is_its_most_probable_world(self):
+        """With ``a`` 0.5 and ``b`` 0.3, ``a ∨ b``'s best world is ``a, ¬b``: 0.35.
+
+        Unsmoothed, the branch ``a`` leaves ``b`` out and weighs 0.5.
+        """
+        circuit, root = self._a_or_b("mpe")
+        values = {("a",): 0.5, ("b",): 0.3}
+
+        smoothed, node_map = smooth_circuit(circuit, [root], [])
+
+        assert _evaluate(circuit, root, values) == pytest.approx(0.5)
+        assert _evaluate(smoothed, node_map[root], values) == pytest.approx(0.35)
+
+    def test_smoothing_changes_no_value_in_a_neutral_algebra(self):
+        """In probability ``b`` and ``¬b`` total one: 0.5 + 0.5 * 0.3 either way."""
+        circuit, root = self._a_or_b("probability")
+        values = {("a",): 0.5, ("b",): 0.3}
+
+        smoothed, node_map = smooth_circuit(circuit, [root], [])
+
+        assert _evaluate(smoothed, node_map[root], values) == pytest.approx(
+            _evaluate(circuit, root, values)
+        )
+
+    def test_a_complement_becomes_the_sum_of_the_other_outcomes(self):
+        """``x`` has outcomes ``x``, ``y`` and ``z``: in MPE ``¬x`` is the best of the
+        other two, 0.5, not ``1 - 0.2``."""
+        circuit = Circuit("mpe")
+        root = circuit.get_operator("negate")(circuit.get_leaf_node(("x",)))
+
+        smoothed, node_map = smooth_circuit(circuit, [root], [[("x",), ("y",), ("z",)]])
+
+        values = {("x",): 0.2, ("y",): 0.5, ("z",): 0.3}
+        assert _evaluate(smoothed, node_map[root], values) == pytest.approx(0.5)
+
+    def test_a_circuit_without_a_complement_cannot_be_smoothed(self):
+        with pytest.raises(ValueError, match="complement"):
+            smooth_circuit(Circuit("real"), [], [])

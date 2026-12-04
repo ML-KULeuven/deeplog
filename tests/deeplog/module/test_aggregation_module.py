@@ -1,17 +1,53 @@
 #  Copyright (c) 2024-2026. KU Leuven
+import math
+
 import pytest
 import torch
 
 from deeplog import SymTensor
 from deeplog import WrappedModule
 from deeplog import with_structure
+from deeplog.algebraic import BOOLEAN
+from deeplog.algebraic import GODEL
+from deeplog.algebraic import LOGPROBABILITY
+from deeplog.algebraic import MPE
+from deeplog.algebraic import PROBABILITY
 from deeplog.module.aggregation_modules import AggregationModule
 from deeplog.module.aggregation_modules import AggregationOpModule
+from deeplog.module.aggregation_modules import missing_weight
 from deeplog.module.module_circuit import ModuleCircuit
 from deeplog.shape import sole_structure
 
 from ._utils import Counted
 from ._utils import values_along
+
+
+@pytest.mark.parametrize(
+    ("structure", "weights", "left"),
+    [
+        (PROBABILITY, [0.2, 0.3], 0.5),
+        (LOGPROBABILITY, [math.log(0.2), math.log(0.3)], math.log(0.5)),
+        (BOOLEAN, [0.0, 1.0], 0.0),
+        (MPE, [0.2, 0.3], 0.5),
+        (MPE, [0.1, 0.2, 0.3], 0.4),
+        (MPE, [0.5, 0.5], 0.0),
+        (GODEL, [0.2, 0.3], 0.7),
+    ],
+    ids=lambda value: getattr(value, "name", ""),
+)
+def test_a_missing_outcome_weighs_what_the_named_outcomes_leave(
+    structure, weights, left
+):
+    """MPE leaves ``1 - (0.2 + 0.3)``, not ``1 - max(0.2, 0.3)``; Gödel logic ``¬(0.2 ∨ 0.3)``."""
+
+    def apply(operator, *operands):
+        return structure.get_operator_fn(operator)(*operands)
+
+    named = [torch.tensor(w, dtype=torch.float64) for w in weights]
+
+    weight = missing_weight(structure, named, apply)
+
+    torch.testing.assert_close(weight, torch.tensor(left, dtype=torch.float64))
 
 
 a, b, c, x = ((name,) for name in "abcx")

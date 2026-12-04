@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.1.3] - 2026-12-04
+
+### Added
+- **`NeutralAlgebra`**, an `Algebra` whose complement completes its sum, `x ⊕ ¬x = 1`, so a variable's outcomes total one: algebraic model counting's neutral sum (Kimmig, Van den Broeck and De Raedt, 2017). `BOOLEAN`, `PROBABILITY` and `LOGPROBABILITY` are neutral; `MPE` and `GODEL` are not, since `max(x, 1 - x)` falls below one.
+
+### Changed
+- **The multi-valued compiler takes its variables in the circuit's leaf order.** The MV-SDD's right-linear vtree took the variables sorted by name, which puts the variables of one predicate together: every object's color, then every object's shape. A formula that reads a few variables of each object at a time is then compiled over an order that separates what it joins, and its diagram grows exponentially where it need not: `a(i) = b(i)` for one of eight `i`, over three values each, compiled to 36,092 nodes. The variables now come as the SDD compiler already took its own, in the circuit's leaf order, each at its first leaf, and the same formula compiles to 141 nodes (65 for four `i`, where it was 444). A DeepProbLog program over CLEVR scenes of five objects, whose question asked for one spatial relation, compiled in 6 to 30 s, and one asking for two in more than 90 s at 6 GB; they now compile in 0.1 to 1.5 s.
+  - The order is still deterministic, but it follows the order in which the formula's atoms entered the circuit rather than their names, so one formula built in two orders can compile to two circuits. Both are exact, and their values are equal.
+- **An expectation in MPE is counted, not enumerated.** Counting knowledge-compiles its body as it does in probability. A compiled circuit leaves a variable out of a branch and weighs a value's complement as the complement of its weight, which a neutral algebra reads as the sum over the variable's other outcomes and MPE does not: `a ∨ b`, compiled as `a ∨ (¬a ∧ b)`, has MPE 0.5 with `a` 0.5 and `b` 0.3, where its most probable world, `a` without `b`, weighs 0.35. Outside a `NeutralAlgebra` the circuit is therefore smoothed first (`deeplog.circuit.transform.smooth_circuit`): every child of a sum mentions the same variables, the complement of an outcome becomes the sum of its variable's other outcomes, and a binder the body never tests weighs its best outcome. The values are enumeration's. Enumeration weighed every assignment: a DeepProbLog constraint that every pair of a five-object scene is left or right and behind or in front, twenty two-valued variables with a missing outcome each, ran out of memory at 4.7 GB; it now compiles in 0.03 s and evaluates in under a millisecond.
+
+### Fixed
+- **A missing outcome weighs what its variable's named values leave in MPE, as in ProbLog.** A variable whose named values' weights sum below one gives the rest to its missing outcome, which weighed the complement of the values' sum in the expectation's algebra. In MPE that sum is a maximum, so `0.2::h; 0.3::t.` gave the outcome in which neither holds 0.7, and `0.5::h; 0.5::t.`, which leaves nothing, 0.5. ProbLog 2.3.0's MPE gives them 0.5 and 0. Outside a `NeutralAlgebra`, the complement of the sum is not what the values leave, so there each named value now takes its share of what those before it leave, by the chain rule in the algebra's own product, complement and division: `¬w₁ ⊗ ¬(w₂ ⊘ ¬w₁) ⊗ …`, which in MPE is `1 - (w₁ + … + wₙ)`. Enumeration and counting weigh it alike. Probability, log-probability and Boolean are unchanged, and so is `GODEL`, which has no division, and whose complement of the maximum is Gödel logic's reading of no named value.
+
 ## [5.1.2] - 2026-11-13
 
 ### Fixed
