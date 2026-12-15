@@ -469,6 +469,30 @@ def test_a_program_is_counted(monkeypatch):
     torch.testing.assert_close(module(), torch.tensor([[1 - 0.4 * 0.7]]))
 
 
+def test_a_programs_variables_are_compiled_in_the_compilers_order():
+    """The order reaches counting through the compiler the program declares on.
+
+    A probabilistic fact's variable and an annotated disjunction's go by the
+    binders the program's atoms are reified with.
+    """
+    pytest.importorskip("pymvsdd")
+    program = str_to_rules(
+        "0.6::burglary.\n0.3::earthquake.\n0.2::c(r); 0.5::c(g).\n"
+        "alarm :- burglary.\nalarm :- earthquake, c(r).\nalarm :- c(g).\n?- alarm."
+    )
+    result = Solver(SimpleGrounder()).get_query_result(program)
+    given = []
+
+    def backwards(names):
+        given.append(names)
+        return reversed(names)
+
+    module = compile_to_module(result, Compiler(variable_order=backwards))
+
+    assert given == [(("_burglary",), ("_earthquake",), ("_c(_)",))]
+    torch.testing.assert_close(module(), compile_to_module(result, Compiler())())
+
+
 def test_a_result_without_an_answer_compiles_to_a_module_with_no_column():
     program = tuple(str_to_rules("0.5::n(3).\nt(X) :- n(X), n(4).\n?- t(X)."))
     result = Solver(SimpleGrounder()).get_query_result(program)

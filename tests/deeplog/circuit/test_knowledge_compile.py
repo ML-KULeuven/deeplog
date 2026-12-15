@@ -45,7 +45,7 @@ def _ground(code, open_predicates):
     return proofs
 
 
-def _count(*nodes, leaf_mapping=None, variables=None):
+def _count(*nodes, leaf_mapping=None, variables=None, variable_order=None):
     """``nodes``, lumps of one boolean circuit, knowledge-compiled into probability.
 
     ``leaf_mapping`` defaults to retagging each leaf into probability.
@@ -57,6 +57,7 @@ def _count(*nodes, leaf_mapping=None, variables=None):
         variables=variables,
         structure="probability",
         leaf_mapping=leaf_mapping or partial(with_structure, structure="probability"),
+        variable_order=variable_order,
     )
     return tuple(CircuitNode(counted, node_map[root]) for root in roots)
 
@@ -461,15 +462,12 @@ def test_a_compiled_conjunction_reads_only_its_atoms(variables):
     }
 
 
-def test_the_variables_follow_the_circuits_leaf_order_not_their_names():
-    """``a(i)`` equals ``b(i)`` for some ``i`` compiles to a diagram linear in the pairs.
+def _pairs(pairs):
+    """The proof that ``a(i)`` equals ``b(i)`` for some ``i``, and its variables.
 
-    The variables are ordered as their leaves entered the circuit: ``a(0)``,
-    ``b(0)``, ``a(1)``, ... By name every ``a`` comes before every ``b``, and a
-    right-linear vtree over that order remembers which value each ``a`` took:
-    ``3^n`` nodes where these are ``O(n)``.
+    Each of ``a(i)`` and ``b(i)`` takes ``x``, ``y`` or ``z``, and the proof
+    tests ``x`` and ``y``.
     """
-    pairs = 8
     code = "".join(
         f"a({i},{v}).\nb({i},{v}).\np :- a({i},{v}), b({i},{v}).\n"
         for i in range(pairs)
@@ -482,8 +480,121 @@ def test_the_variables_follow_the_circuits_leaf_order_not_their_names():
                 (name, (str(i),)), (name, (str(i),), OPEN), ["x", "y", "z"]
             )
     (proof,) = _ground(code + "?- p.", {("a", 2), ("b", 2)}).values()
+    return proof, variables
+
+
+def _size(node):
+    """The number of nodes of the circuit under ``node``."""
+    return sum(1 for _ in node.circuit._iter_topological([node.node]))
+
+
+def test_the_variables_follow_the_circuits_leaf_order_not_their_names():
+    """``a(i)`` equals ``b(i)`` for some ``i`` compiles to a diagram linear in the pairs.
+
+    The variables are ordered as their leaves entered the circuit: ``a(0)``,
+    ``b(0)``, ``a(1)``, ... By name every ``a`` comes before every ``b``, and a
+    right-linear vtree over that order remembers which value each ``a`` took:
+    ``3^n`` nodes where these are ``O(n)``.
+    """
+    pairs = 8
+    proof, variables = _pairs(pairs)
 
     (counted,) = _count(proof, variables=variables)
-    nodes = sum(1 for _ in counted.circuit._iter_topological([counted.node]))
 
-    assert nodes < 40 * pairs
+    assert _size(counted) < 40 * pairs
+
+
+# --- The variable order ---------------------------------------------------------
+
+
+def _by_predicate(names):
+    """Every ``a`` before every ``b``, each in the order given."""
+    return sorted(names, key=lambda name: name[0])
+
+
+@pytest.mark.parametrize("declared", [False, True], ids=["sdd", "mvsdd"])
+def test_the_variable_order_decides_the_size_of_the_circuit_not_its_values(declared):
+    """Every ``a`` before every ``b`` separates what each pair joins.
+
+    Without declared variables, each atom ``a(i,x)`` is a two-valued variable of
+    its own and the plain SDD compiles them; declared, ``a(i)`` is one variable
+    over three values and MV-SDD compiles it. Either way the order only changes
+    how the same count is written down.
+    """
+    proof, variables = _pairs(5)
+    variables = variables if declared else None
+
+    (paired,) = _count(proof, variables=variables)
+    (apart,) = _count(proof, variables=variables, variable_order=_by_predicate)
+
+    assert _size(apart) > 10 * _size(paired)
+    # Each variable's values total one, as a declared variable's must.
+    weights = {
+        with_structure((name, (str(i),), (value,)), "probability"): weight
+        for i in range(5)
+        for name in ("a", "b")
+        for value, weight in zip(
+            "xyz", (0.1 + 0.1 * i, 0.4 - 0.05 * i, 0.5 - 0.05 * i), strict=True
+        )
+    }
+    values = []
+    for node in (paired, apart):
+        module = to_module(node, names=[("p",)])
+        values.append(
+            module(torch.tensor([[weights[s] for s in module.get_input_shape()]]))
+        )
+    torch.testing.assert_close(*values)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "one :- digit(i1,1), not(rain).\n?- one.",
+        "two :- digit(i1,0), not(rain).\ntwo :- digit(i1,1).\n?- two.",
+    ],
+    ids=["sdd", "mvsdd"],
+)
+def test_a_variable_order_reads_a_variable_by_its_name_and_any_other_atom_by_itself(
+    code,
+):
+    """One order reads the same whichever compiler the variables call for.
+
+    ``digit(i1)`` is reached at one value in the first program, which the plain
+    SDD compiles, and at two in the second, which MV-SDD does; both hand the
+    order the variable's name. ``rain`` asserts no variable's value, so it is a
+    variable of its own, named by its atom without its algebra.
+    """
+    (proof,) = _ground(
+        "digit(i1,0).\ndigit(i1,1).\ndigit(i1,2).\nrain.\n" + code,
+        {("digit", 2), ("rain", 0)},
+    ).values()
+    given = []
+
+    _count(
+        proof,
+        variables=_DIGIT_I1,
+        variable_order=lambda names: given.append(names) or names,
+    )
+
+    assert given == [(("digit", ("i1",)), ("rain",))]
+
+
+@pytest.mark.parametrize(
+    ("variable_order", "message"),
+    [
+        (lambda names: names[1:], r"leaves out digit\(i1\)"),
+        (lambda names: [*names, ("hail",)], "adds hail"),
+        (lambda names: [*names, names[0]], r"repeats digit\(i1\)"),
+    ],
+    ids=["leaves out", "adds", "repeats"],
+)
+def test_a_variable_order_is_a_permutation_of_the_variables(variable_order, message):
+    """An order naming other variables than the formula's is refused, not mended."""
+    (proof,) = _ground(
+        "digit(i1,0).\ndigit(i1,1).\nrain.\n"
+        "two :- digit(i1,0), not(rain).\ntwo :- digit(i1,1).\n?- two.",
+        {("digit", 2), ("rain", 0)},
+    ).values()
+
+    with pytest.raises(ValueError, match=message):
+        _count(proof, variables=_DIGIT_I1, variable_order=variable_order)

@@ -13,6 +13,8 @@ from ..circuit import Circuit
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from collections.abc import Iterable
+    from collections.abc import Sequence
 
     from ...algebraic import AlgebraicStructure
     from ...symbol import Symbol
@@ -26,6 +28,7 @@ def knowledge_compile(
     variables: VariableAtoms | None = None,
     structure: str | AlgebraicStructure | None = None,
     leaf_mapping: Callable[[Symbol], Symbol] | None = None,
+    variable_order: Callable[[Sequence[Symbol]], Iterable[Symbol]] | None = None,
 ) -> tuple[Circuit, dict[int, int]]:
     """Rewrite ``roots`` into a deterministic, decomposable circuit.
 
@@ -47,6 +50,20 @@ def knowledge_compile(
     variable the formula reaches at most one value of *is* a plain SDD variable,
     its remaining values being the one residual an SDD already reads as the
     complement.
+
+    ``variable_order`` chooses the order of the variables along the diagram's
+    vtree, which decides the size of the circuit but not what it computes. It
+    receives the names of the variables in the circuit's leaf order, each at
+    its first leaf, and returns them in the order to compile them in, each
+    once. A variable of ``variables`` goes by its name; an atom asserting no
+    value of one is a two-valued variable of its own and goes by the atom,
+    without its algebra. Both compilers name the variables alike, so one order
+    reads the same whichever compiles ``roots``. Without ``variable_order``, the
+    variables keep the circuit's leaf order.
+
+    Raises:
+        ValueError: If ``variable_order`` returns anything other than the names
+            it was given, each once.
     """
     target = Circuit(structure if structure is not None else circuit.structure)
     # Imported at the call: each compiler is an optional dependency, so only the
@@ -55,11 +72,23 @@ def knowledge_compile(
         from .mvsdd import compile_mvsdd
 
         return compile_mvsdd(
-            circuit, roots, variables, target=target, leaf_mapping=leaf_mapping
+            circuit,
+            roots,
+            variables,
+            variable_order=variable_order,
+            target=target,
+            leaf_mapping=leaf_mapping,
         )
     from . import sdd
 
-    return sdd.compile_sdd(circuit, roots, target=target, leaf_mapping=leaf_mapping)
+    return sdd.compile_sdd(
+        circuit,
+        roots,
+        variables=variables,
+        variable_order=variable_order,
+        target=target,
+        leaf_mapping=leaf_mapping,
+    )
 
 
 def compiler_installed(

@@ -174,6 +174,47 @@ class TestCircuitToModule:
             module(torch.tensor([[1.0], [0.0]])), torch.tensor([[0.0], [0.0]])
         )
 
+    def test_godel_lowers_to_klay_with_its_negations_pushed_down(self):
+        """Not (a and (b or not c)), and a implies c, in Gödel logic.
+
+        ``GODEL`` is a De Morgan algebra, so the negations are pushed down to the
+        atoms; ``implies`` is cut and applied beside Klay.
+        """
+        from deeplog.circuit.lower.generic import GenericCircuitModule
+
+        circuit = Circuit("godel")
+        a, b, c = [circuit.get_leaf_node((x,)) for x in "abc"]
+        and_op, or_op = circuit.get_operator("and"), circuit.get_operator("or")
+        not_op, implies = circuit.get_operator("not"), circuit.get_operator("implies")
+        result = and_op(not_op(and_op(a, or_op(b, not_op(c)))), implies(a, c))
+        module = circuit.to_module({result: ("result",)})
+
+        torch.manual_seed(0)
+        x, y, z = torch.rand(16, 3).unbind(dim=1)
+        negated = 1 - torch.minimum(x, torch.maximum(y, 1 - z))
+        expected = torch.minimum(negated, torch.where(x <= z, 1.0, z))
+        assert not any(isinstance(m, GenericCircuitModule) for m in module.modules())
+        torch.testing.assert_close(
+            module(torch.stack([x, y, z], dim=1)).flatten(), expected
+        )
+
+    def test_real_lowers_to_klay(self):
+        """Klay's ``real`` semiring is the reals' own sum and product, signs and constants included."""
+        from deeplog.circuit.lower.generic import GenericCircuitModule
+
+        circuit = Circuit("real")
+        a, b, c = [circuit.get_leaf_node((x,)) for x in "abc"]
+        times, plus = circuit.get_operator("times"), circuit.get_operator("plus")
+        result = plus(times(a, b), times(c, plus(a, circuit.get_leaf_node(("2.5",)))))
+        module = circuit.to_module({result: ("result",)})
+
+        torch.manual_seed(0)
+        x, y, z = (3 * torch.randn(16, 3)).unbind(dim=1)
+        assert not any(isinstance(m, GenericCircuitModule) for m in module.modules())
+        torch.testing.assert_close(
+            module(torch.stack([x, y, z], dim=1)).flatten(), x * y + z * (x + 2.5)
+        )
+
     def test_lowering_leaves_the_circuit_as_it_was(self):
         """Pushing negations down adds no node to the circuit, however often it is lowered."""
         circuit = Circuit("boolean")

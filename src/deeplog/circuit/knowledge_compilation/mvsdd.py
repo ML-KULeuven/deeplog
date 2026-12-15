@@ -32,10 +32,13 @@ from ..fold import fold_circuit
 from .diagram import DiagramAlgebra
 from .diagram import DiagramEmitter
 from .diagram import seed_constants
+from .diagram import variable_ranks
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from collections.abc import Iterable
+    from collections.abc import Sequence
 
     from ...algebraic import AlgebraicStructure
     from ...symbol import Symbol
@@ -47,6 +50,7 @@ def compile_mvsdd(
     roots: list[int],
     variables: VariableAtoms,
     *,
+    variable_order: Callable[[Sequence[Symbol]], Iterable[Symbol]] | None = None,
     target: Circuit | None = None,
     leaf_mapping: Callable[[Symbol], Symbol] | None = None,
 ) -> tuple[Circuit, dict[int, int]]:
@@ -56,8 +60,9 @@ def compile_mvsdd(
     value follows by substitution. Every reachable leaf it does not account for
     becomes a two-valued variable of its own. A value of ``variables`` no
     reachable leaf asserts is read back as the atoms asserting it, so
-    ``leaf_mapping`` names those atoms too. Returns ``(new_circuit, node_map)``,
-    the same contract as
+    ``leaf_mapping`` names those atoms too. The right-linear vtree takes the
+    variables in the order ``variable_order`` gives, as
+    :func:`~deeplog.circuit.knowledge_compile` describes. Returns ``(new_circuit, node_map)``, the same contract as
     :func:`~deeplog.circuit.transform.transform_circuit`. ``target`` and
     ``leaf_mapping`` are the emitter's — see
     :class:`~deeplog.circuit.knowledge_compilation.diagram.DiagramEmitter`.
@@ -82,6 +87,7 @@ def compile_mvsdd(
     # 1. Every reachable leaf asserts a value of some variable: a known one, or
     # a two-valued variable built for it here.
     reached: dict[Variable, dict[int, tuple[Symbol, int]]] = {}
+    name_of: dict[Variable, Symbol] = {}
     for leaf_symbol, leaf_id in leaf_nodes.items():
         entry = asserted.get(unwrap_structure(leaf_symbol), ())
         if len(entry) > 1:
@@ -96,10 +102,12 @@ def compile_mvsdd(
             else (Variable(leaf_symbol, Domain.of_structure(BOOLEAN)), 1)
         )
         reached.setdefault(variable, {})[position] = (leaf_symbol, leaf_id)
+        name_of.setdefault(
+            variable, variable.name if entry else unwrap_structure(leaf_symbol)
+        )
 
-    # The variables in the circuit's own leaf order, each at its first leaf, as the
-    # SDD compiler takes its own.
-    order = list(reached)
+    ranks = variable_ranks(name_of.values(), variable_order)
+    order = sorted(reached, key=lambda variable: ranks[name_of[variable]])
 
     # 2. Each variable takes one MV variable. Its reached values keep a position
     # each; every value no reachable leaf asserts collapses into a *single*

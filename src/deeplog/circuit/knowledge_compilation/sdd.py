@@ -14,24 +14,32 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ...symbol import unwrap_structure
+from ...variable import indicated_values
 from ..circuit import Circuit
 from ..fold import fold_circuit
 from .diagram import DiagramAlgebra
 from .diagram import DiagramEmitter
 from .diagram import seed_constants
+from .diagram import variable_ranks
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from collections.abc import Iterable
+    from collections.abc import Sequence
 
     from ...algebraic import AlgebraicStructure
     from ...symbol import Symbol
+    from ...variable import VariableAtoms
 
 
 def compile_sdd(
     circuit: Circuit,
     roots: list[int],
     *,
+    variables: VariableAtoms | None = None,
+    variable_order: Callable[[Sequence[Symbol]], Iterable[Symbol]] | None = None,
     target: Circuit | None = None,
     leaf_mapping: Callable[[Symbol], Symbol] | None = None,
 ) -> tuple[Circuit, dict[int, int]]:
@@ -39,22 +47,31 @@ def compile_sdd(
 
     Returns ``(new_circuit, node_map)``, the same contract as
     :func:`~deeplog.circuit.transform.transform_circuit`. All roots are compiled
-    against one SDD manager, so they share what they have in common. ``target``
-    and ``leaf_mapping`` are the emitter's — see
-    :class:`~deeplog.circuit.knowledge_compilation.diagram.DiagramEmitter`.
+    against one SDD manager, so they share what they have in common.
+    ``variables`` and ``variable_order`` are
+    :func:`~deeplog.circuit.knowledge_compile`'s: a leaf asserting a value of
+    one of ``variables`` goes by that variable's name in the order. ``target``
+    and ``leaf_mapping`` are the emitter's (see
+    :class:`~deeplog.circuit.knowledge_compilation.diagram.DiagramEmitter`).
     """
     from pysdd.sdd import SddManager
 
     leaf_nodes = circuit._reachable_leaves(roots)
-    manager = SddManager(var_count=max(1, len(leaf_nodes)), auto_gc_and_minimize=False)
+    asserted = indicated_values(variables or {})
+    name_of: dict[Symbol, Symbol] = {}
+    for leaf_symbol in leaf_nodes:
+        atom = unwrap_structure(leaf_symbol)
+        entry = asserted.get(atom, ())
+        name_of[leaf_symbol] = entry[0][0].name if len(entry) == 1 else atom
+    ranks = variable_ranks(name_of.values(), variable_order)
+    leaves = sorted(leaf_nodes, key=lambda leaf: ranks[name_of[leaf]])
+    manager = SddManager(var_count=max(1, len(leaves)), auto_gc_and_minimize=False)
 
-    # SDD variables are 1-based, in the circuit's own leaf order.
-    symbol_of_variable: dict[int, Symbol] = dict(
-        enumerate(leaf_nodes, start=1)  # pyright: ignore[reportArgumentType]
-    )
+    # SDD variables are 1-based, in that order.
+    symbol_of_variable: dict[int, Symbol] = dict(enumerate(leaves, start=1))
     atoms: dict[Symbol, object] = {
         symbol: manager.literal(variable)
-        for variable, symbol in enumerate(leaf_nodes, start=1)
+        for variable, symbol in enumerate(leaves, start=1)
     }
     seed_constants(circuit, atoms, manager.false(), manager.true())
 

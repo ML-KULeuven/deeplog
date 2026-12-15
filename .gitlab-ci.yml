@@ -74,9 +74,13 @@ lint:
       when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  # The hooks of .pre-commit-config.yaml, whose pins set the ruff that both a
+  # commit and CI run. Pyright needs DeepLog installed and has a job of its own.
+  variables:
+    SKIP: pyright
+  before_script: []
   script:
-    - ruff check .
-    - ruff format --check .
+    - uvx pre-commit run --all-files --show-diff-on-failure
 
 typecheck:
   rules:

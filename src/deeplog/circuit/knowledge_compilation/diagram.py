@@ -3,16 +3,19 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING
 
 from ...algebraic import Semiring
 from ...formula.deeplogformulafactory import DeepLogFormulaFactory
+from ...symbol import symbol_to_pretty_string
 from ..backends import circuit_roles
 from ..transform import CircuitAlgebra
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from collections.abc import Iterable
     from collections.abc import Sequence
 
     from ...algebraic import AlgebraicStructure
@@ -115,6 +118,55 @@ class DiagramAlgebra[T](DeepLogFormulaFactory[T]):
             f"{type(self).__name__} folds circuit nodes; it is already inside "
             f"the circuit a lump would embed."
         )
+
+
+def variable_ranks(
+    names: Iterable[Symbol],
+    variable_order: Callable[[Sequence[Symbol]], Iterable[Symbol]] | None,
+) -> dict[Symbol, int]:
+    """Each variable's position, by name, in the order the diagram takes them.
+
+    ``names`` are the variables' names in the circuit's leaf order, each at its
+    first leaf. ``variable_order`` receives them in that order, each once, and
+    returns them in the order the diagram takes them; without it, the diagram
+    takes them as they come.
+
+    Raises:
+        ValueError: If ``variable_order`` returns anything other than the names
+            it was given, each once.
+    """
+    given = tuple(dict.fromkeys(names))
+    if variable_order is None:
+        return {name: position for position, name in enumerate(given)}
+    ordered = tuple(variable_order(given))
+    ranks = {name: position for position, name in enumerate(ordered)}
+    known = set(given)
+    added = [name for name in ranks if name not in known]
+    missing = [name for name in given if name not in ranks]
+    repeated = [name for name, count in Counter(ordered).items() if count > 1]
+    if added or missing or repeated:
+        problems = (
+            f"{verb} {_listed(found)}"
+            for verb, found in (
+                ("adds", added),
+                ("leaves out", missing),
+                ("repeats", repeated),
+            )
+            if found
+        )
+        raise ValueError(
+            f"A variable order returns the {len(given)} variables it is given, "
+            f"each once, in the order to compile them in; this one "
+            f"{' and '.join(problems)}."
+        )
+    return ranks
+
+
+def _listed(names: Sequence[Symbol], shown: int = 5) -> str:
+    """The first ``shown`` of ``names``, and how many more there are."""
+    text = ", ".join(symbol_to_pretty_string(name) for name in names[:shown])
+    rest = len(names) - shown
+    return f"{text} and {rest} more" if rest > 0 else text
 
 
 def seed_constants[T](

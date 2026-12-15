@@ -381,11 +381,30 @@ class NeutralAlgebra(Algebra):
 
 
 @dataclass(kw_only=True, eq=False)
+class DeMorganAlgebra(Algebra):
+    """An algebra whose complement swaps its product and sum.
+
+    De Morgan's laws hold, ``¬(a ⊗ b) = ¬a ⊕ ¬b`` and ``¬(a ⊕ b) = ¬a ⊗ ¬b``, so a
+    negation moves below a product or a sum without changing a value. A backend
+    that negates only atoms, such as Klay, evaluates a circuit in such an algebra
+    once its negations are pushed down to its atoms.
+    """
+
+
+@dataclass(kw_only=True, eq=False)
 class _ComplementedSemifield(Algebra, Semifield):
     """The combination :data:`MPE` is: a complement and an invertible product.
 
     Private: it names no new axiom, so it is not a rung of the taxonomy — it
     exists because Python reifies an axiom set as a type.
+    """
+
+
+@dataclass(kw_only=True, eq=False)
+class _NeutralDeMorganAlgebra(NeutralAlgebra, DeMorganAlgebra):
+    """The combination :data:`BOOLEAN` is: a complement that completes its sum and swaps it with its product.
+
+    Private for the same reason as :class:`_ComplementedSemifield`.
     """
 
 
@@ -400,7 +419,7 @@ class _NeutralSemifield(NeutralAlgebra, Semifield):
 #: The two truth values under ``and`` / ``or`` / ``not``, with ``false`` as zero
 #: and ``true`` as one, aggregated by ``exists`` and ``forall``. The structure a
 #: formula is written in before any reading is put on it.
-BOOLEAN = NeutralAlgebra(
+BOOLEAN = _NeutralDeMorganAlgebra(
     name="boolean",
     values=(FalseSymbol, TrueSymbol),
     constant_fn=_boolean_constant_fn,
@@ -475,8 +494,9 @@ REAL = Semiring(name="real", aggregation_fns={"sum": _sum_over})
 #: standard negation ``1 - x``, and ``implies`` the t-norm's residuum, the
 #: greatest ``c`` with ``a and c <= b``. ``forall`` is the t-norm over a
 #: variable's domain and ``exists`` the conorm. The minimum distributes over the
-#: maximum, so this is an :class:`Algebra`.
-GODEL = Algebra(
+#: maximum, so this is an :class:`Algebra`, and ``1 - x`` swaps them, so a
+#: :class:`DeMorganAlgebra`.
+GODEL = DeMorganAlgebra(
     name="godel",
     product="and",
     product_fn=torch.minimum,

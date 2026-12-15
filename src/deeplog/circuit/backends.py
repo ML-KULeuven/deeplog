@@ -16,9 +16,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ..algebraic import BOOLEAN
+from ..algebraic import GODEL
 from ..algebraic import LOGPROBABILITY
 from ..algebraic import MPE
 from ..algebraic import PROBABILITY
+from ..algebraic import REAL
 from ..algebraic import AlgebraicStructure
 from ..algebraic import Semiring
 
@@ -39,7 +41,7 @@ def register_klay_semiring(structure: AlgebraicStructure, semiring: str) -> None
 
     Makes it eligible for the Klay fast path. ``structure`` must be a
     :class:`~deeplog.algebraic.Semiring`, since the claim is about its product
-    and sum.
+    and sum, and, where it has one, its complement, which Klay applies to atoms.
     """
     if not isinstance(structure, Semiring):
         raise ValueError(
@@ -55,6 +57,8 @@ register_klay_semiring(BOOLEAN, "godel")
 register_klay_semiring(PROBABILITY, "real")
 register_klay_semiring(LOGPROBABILITY, "log")
 register_klay_semiring(MPE, "mpe")
+register_klay_semiring(REAL, "real")
+register_klay_semiring(GODEL, "godel")
 
 
 def klay_semiring(structure: AlgebraicStructure) -> str:

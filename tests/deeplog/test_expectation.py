@@ -337,6 +337,21 @@ def test_an_expectation_under_p_factors_is_counted(compilations):
     torch.testing.assert_close(module(), torch.tensor([[1 - 0.2 * 0.7]]))
 
 
+def test_the_compilers_variable_order_orders_a_counted_expectations_binders():
+    """Counting hands the compiler's order the binders it compiles, by name."""
+    formula = parse_formula(f"expectation(B, E; {_P}): {_BURGLARY_OR_EARTHQUAKE}")
+    given = []
+
+    def backwards(names):
+        given.append(names)
+        return reversed(names)
+
+    module = Compiler(variable_order=backwards).compile(formula)
+
+    assert given == [(("B",), ("E",))]
+    torch.testing.assert_close(module(), torch.tensor([[1 - 0.2 * 0.7]]))
+
+
 def test_under_factors_that_sum_to_one_an_expectation_is_its_sum():
     """No mass is missing, so the expectation is ``sum(X): (φ)_probability times P``."""
     expectation = parse_formula(f"expectation(B, E; {_P}): {_BURGLARY_OR_EARTHQUAKE}")

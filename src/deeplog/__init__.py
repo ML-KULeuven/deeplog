@@ -15,6 +15,7 @@ from .algebraic import PRODUCT
 from .algebraic import REAL
 from .algebraic import Algebra
 from .algebraic import AlgebraicStructure
+from .algebraic import DeMorganAlgebra
 from .algebraic import NeutralAlgebra
 from .algebraic import Semifield
 from .algebraic import Semiring
@@ -110,6 +111,7 @@ __all__ = [
     "Semifield",
     "Algebra",
     "NeutralAlgebra",
+    "DeMorganAlgebra",
     "BOOLEAN",
     "PROBABILITY",
     "LOGPROBABILITY",

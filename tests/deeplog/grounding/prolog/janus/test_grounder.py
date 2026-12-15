@@ -13,8 +13,7 @@ from deeplog.grounding.prolog import UnknownPredicateException
 from deeplog.grounding.prolog import str_to_rules
 
 
-#: The sum of two digits, which has 19 answers over 100 proofs. Its tables take
-#: some 200 kB.
+#: The sum of two digits, which has 19 answers over 100 proofs.
 ADDITION = (
     "addition(I1,I2,S) :- between(0,9,N1), between(0,9,N2), "
     "digit(I1,N1), digit(I2,N2), is(S,+(N1,N2)).\n"
@@ -23,11 +22,21 @@ ADDITION = (
 )
 
 
-def _table_space() -> int:
-    """The bytes the calling Prolog thread's tables take, once what was dropped is freed."""
-    return janus.query_once(
-        "garbage_collect_atoms, statistics(table_space_used, Used)"
-    )["Used"]
+def _tables() -> int:
+    """The number of tables the calling Prolog thread holds."""
+    return janus.query_once("aggregate_all(count, current_table(_:_, _), N)")["N"]
+
+
+def _counting_tables(grounder: JanusGrounder) -> list[int]:
+    """Give ``grounder`` the goal ``tables``, which notes the tables held when it is proved."""
+    counts: list[int] = []
+
+    def tables():
+        counts.append(_tables())
+        yield {}
+
+    grounder.add_builtin("tables", 0, tables)
+    return counts
 
 
 def _prove(grounder: JanusGrounder, code: str):
@@ -35,35 +44,35 @@ def _prove(grounder: JanusGrounder, code: str):
     return grounder.ground(program, program[-1][2], {("digit", 2)})
 
 
-#: What a proof may leave in the table space: far less than a table.
-TRACE = 1024
-
-
 def test_a_proof_leaves_no_table_behind():
-    """Proving a goal again takes the table space of proving it once.
+    """A proof tables the goals it proves, and drops the tables when it ends.
 
     Each proof tables its goals under a builder of its own, so a table that
     stayed would be read by no later proof, and would hold what that proof
     built.
     """
     grounder = JanusGrounder()
+    during = _counting_tables(grounder)
 
-    first = _prove(grounder, ADDITION)
-    after_one = _table_space()
-    again = _prove(grounder, ADDITION)
+    answers = _prove(
+        grounder, ADDITION.replace("is(S,+(N1,N2)).", "is(S,+(N1,N2)), tables.")
+    )
 
-    assert len(first) == 19
-    assert first.keys() == again.keys()
-    assert _table_space() - after_one < TRACE
+    assert len(answers) == 19
+    assert min(during) > 0
+    assert _tables() == 0
 
 
 def test_a_proof_that_fails_leaves_no_table_behind():
     """An error, here after the digits are proved, ends a proof as its answers do."""
     grounder = JanusGrounder()
-    _prove(grounder, ADDITION)
-    before = _table_space()
+    during = _counting_tables(grounder)
 
     with pytest.raises(UnknownPredicateException):
-        _prove(grounder, ADDITION.replace("is(S,+(N1,N2)).", "is(S,+(N1,N2)), odd(S)."))
+        _prove(
+            grounder,
+            ADDITION.replace("is(S,+(N1,N2)).", "is(S,+(N1,N2)), tables, odd(S)."),
+        )
 
-    assert _table_space() - before < TRACE
+    assert min(during) > 0
+    assert _tables() == 0

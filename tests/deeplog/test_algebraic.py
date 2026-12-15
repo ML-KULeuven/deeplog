@@ -23,6 +23,7 @@ from deeplog.algebraic import PRODUCT
 from deeplog.algebraic import REAL
 from deeplog.algebraic import Algebra
 from deeplog.algebraic import AlgebraicStructure
+from deeplog.algebraic import DeMorganAlgebra
 from deeplog.algebraic import NeutralAlgebra
 from deeplog.algebraic import Semifield
 from deeplog.algebraic import Semiring
@@ -503,6 +504,35 @@ def test_a_neutral_algebra_is_one_whose_complement_completes_its_sum(structure, 
     assert completes == isinstance(structure, NeutralAlgebra)
 
 
+@pytest.mark.parametrize(
+    ("structure", "values"),
+    [
+        (PROBABILITY, [0.0, 0.2, 0.5, 0.9, 1.0]),
+        (LOGPROBABILITY, [-math.inf, -2.0, -0.5, -0.1, 0.0]),
+        (BOOLEAN, [0.0, 1.0]),
+        (MPE, [0.0, 0.2, 0.5, 0.9, 1.0]),
+        (GODEL, [0.0, 0.2, 0.5, 0.9, 1.0]),
+    ],
+    ids=lambda value: getattr(value, "name", ""),
+)
+def test_a_de_morgan_algebra_is_one_whose_complement_swaps_its_product_and_sum(
+    structure, values
+):
+    """``¬(a ⊗ b) = ¬a ⊕ ¬b`` and ``¬(a ⊕ b) = ¬a ⊗ ¬b``: ``1 - min(a, b)`` is
+    ``max(1 - a, 1 - b)``, but ``1 - ab`` is not ``(1 - a) + (1 - b)``."""
+    x = torch.tensor(values, dtype=torch.float64)
+    a, b = torch.cartesian_prod(x, x).T
+    negate = structure.negation_fn
+    product, sum_ = structure.product_fn, structure.sum_fn
+    laws = [
+        (negate(product(a, b)), sum_(negate(a), negate(b))),
+        (negate(sum_(a, b)), product(negate(a), negate(b))),
+    ]
+    swaps = all(torch.allclose(left, right) for left, right in laws)
+
+    assert swaps == isinstance(structure, DeMorganAlgebra)
+
+
 def test_boolean_is_an_algebra_but_not_a_semifield():
     """min/max has no multiplicative inverse, so BOOLEAN is not a semifield.
 
@@ -726,6 +756,16 @@ def test_godel_is_an_algebra_and_the_other_tnorms_are_no_semirings():
     for algebra in (PRODUCT, LUKASIEWICZ):
         assert not isinstance(algebra, Semiring)
         assert not distributes(algebra)
+
+
+def test_godel_is_evaluated_by_klay_and_the_other_tnorms_by_the_generic_evaluator():
+    """Klay's ``godel`` semiring is Gödel's own minimum and maximum, as its ``real``
+    semiring is the reals' sum and product; Klay has no layer for the product and
+    Łukasiewicz connectives."""
+    assert select_backend(Circuit("godel")) == "klay"
+    assert select_backend(Circuit("real")) == "klay"
+    assert select_backend(Circuit("product")) == "generic"
+    assert select_backend(Circuit("lukasiewicz")) == "generic"
 
 
 def test_the_product_residuum_has_a_gradient_where_its_antecedent_is_zero():

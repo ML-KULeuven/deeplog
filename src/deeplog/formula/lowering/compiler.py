@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from collections.abc import Iterable
 from collections.abc import Mapping
+from collections.abc import Sequence
 from functools import partial
 from typing import overload
 
@@ -70,6 +73,14 @@ class Compiler:
     one name may give it different domains; a free variable is one variable
     in every formula compiled together
     (:class:`~deeplog.formula.lowering.sorts.Sorts`).
+
+    ``variable_order`` orders the variables of every knowledge compilation the
+    formulas take, as :func:`~deeplog.circuit.knowledge_compile` takes it; it
+    changes how large a compiled circuit is, never its values, and a builder
+    that compiles nothing does not read it. Counting an expectation
+    (:func:`~deeplog.formula.lowering.expectation.weighted_model_count`)
+    compiles over its binders and those of the expectations counted with it,
+    so there the order receives the binders' names.
     """
 
     def __init__(
@@ -81,10 +92,12 @@ class Compiler:
         atom_builders: Mapping[tuple[str, int, str], AtomBuilder] | None = None,
         transformation_builders: Mapping[tuple[str, str], TransformationBuilder]
         | None = None,
+        variable_order: Callable[[Sequence[Symbol]], Iterable[Symbol]] | None = None,
     ) -> None:
         """Configure the compiler with the domains, algebras and builders to use."""
         self.variables: dict[Symbol, Domain] = dict(variables or {})
         self.reification = reification
+        self.variable_order = variable_order
         self._structures = dict(structures or {})
         self._given_atom_builders = dict(atom_builders or {})
         #: The builder of ``=``, which reads its variables' domains.
@@ -269,6 +282,7 @@ class Compiler:
             aggregation_builders=self._aggregation_builders,
             atom_builders={**self._given_atom_builders, **(atom_builders or {})},
             transformation_builders=self._transformation_builders,
+            variable_order=self.variable_order,
         )
 
 

@@ -99,7 +99,8 @@ def weighted_model_count(
     predicate reads as ``V`` holding ``v``, since the argument's sort is ``V``'s
     domain. Expectations over one circuit,
     counted into one algebra, whose factors agree on the binders they share, are
-    one group, and each group takes one knowledge compilation. Outside a
+    one group, and each group takes one knowledge compilation, over the group's
+    binders in the order the compiler's ``variable_order`` gives them. Outside a
     :class:`~deeplog.algebraic.NeutralAlgebra`, such as MPE, the compiled circuit
     is smoothed (:func:`~deeplog.circuit.transform.smooth_circuit`), so it still
     weighs every assignment. A group reaching
@@ -466,6 +467,7 @@ def _count(group: _Group, lowering: Lowering) -> dict[int, tuple[DeepLogModule, 
         variables=group.variables,
         structure=algebra,
         leaf_mapping=leaf,
+        variable_order=lowering.compiler.variable_order,
     )
     finals = {id(node): node_map[body.node] for node, body in group.members}
     if not isinstance(algebra, NeutralAlgebra):

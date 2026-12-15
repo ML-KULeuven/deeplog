@@ -149,6 +149,11 @@ adds and the operator that carries it:
   Counting an expectation compiles its body into a circuit that may leave a
   variable out of a branch; in a neutral algebra that changes no value, and in
   any other the circuit is smoothed first, as algebraic model counting requires.
+* :class:`~deeplog.algebraic.DeMorganAlgebra`: an ``Algebra`` whose complement
+  swaps its product and sum, ``¬(a ⊗ b) = ¬a ⊕ ¬b`` and ``¬(a ⊕ b) = ¬a ⊗ ¬b``,
+  so a negation moves below either without changing a value. Klay negates only
+  atoms, and evaluates a circuit in such an algebra once its negations are
+  pushed down to them.
 * :class:`~deeplog.algebraic.Semifield` — a ``Semiring`` whose product is
   invertible. Declaring that axiom is what defines division: the class registers
   a ``division`` operator (``divide``, computed by ``division_fn``), so a
@@ -156,13 +161,13 @@ adds and the operator that carries it:
   independent of ``Algebra`` — an invertible product says nothing about a
   complement — so a structure can be either, both, or neither.
 
-``BOOLEAN`` is a ``NeutralAlgebra``. ``PROBABILITY`` and ``LOGPROBABILITY`` are
+``BOOLEAN`` is a ``NeutralAlgebra`` and a ``DeMorganAlgebra``. ``PROBABILITY`` and ``LOGPROBABILITY`` are
 both ``NeutralAlgebra`` and ``Semifield``, which is what makes a conditional
 probability ``E[q and e] divide E[e]`` an ordinary formula rather than a special
 construct; ``LOGPROBABILITY`` divides by subtracting, because that is what
 division is in log space. ``MPE`` is an ``Algebra`` and a ``Semifield`` but not
-neutral, since ``max(x, 1 - x)`` falls below one. ``GODEL`` is an ``Algebra``
-too: the minimum distributes over the maximum. ``PRODUCT`` and ``LUKASIEWICZ``
+neutral, since ``max(x, 1 - x)`` falls below one. ``GODEL`` is a ``DeMorganAlgebra``:
+the minimum distributes over the maximum, and ``1 - x`` swaps them. ``PRODUCT`` and ``LUKASIEWICZ``
 are plain structures, because their ``and`` does not distribute over their ``or``, so a formula over them is
 evaluated as it is written. Custom structures use whichever classes provide
 the roles they have. An operator's function applies element by element: it

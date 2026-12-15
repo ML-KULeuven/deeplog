@@ -22,7 +22,7 @@ import klay
 import torch
 from torch import nn
 
-from ...algebraic import BOOLEAN
+from ...algebraic import DeMorganAlgebra
 from ...module.wrappers import WrappedModule
 from ...shape import SymTensor
 from ..backends import circuit_roles
@@ -94,18 +94,21 @@ def lower_klay(
 ) -> DeepLogModule:
     """Lower a circuit to a Klay-backed torch module.
 
-    A boolean circuit's negations are pushed down to its atoms first, by De
-    Morgan's laws, since Klay negates only those. Every reachable leaf gets an
-    input slot. So does every reachable
-    arbitrary-value constant node (``0.6`` in ``times(p, 0.6)``), because Klay
-    has no constant primitive beyond ``true``/``false`` — but those slots are
-    pre-filled with their values and dropped from the module's input shape, so
-    they never surface as runtime inputs. Klay evaluates the resulting circuit
-    arithmetically, so a constant node shared by several parents (they are
-    deduplicated by value) multiplies once per use, as written.
+    Klay negates only atoms, so a circuit in a
+    :class:`~deeplog.algebraic.DeMorganAlgebra` has its negations pushed down to
+    its atoms first. Every reachable leaf gets an input slot. So does every
+    reachable arbitrary-value constant node (``0.6`` in ``times(p, 0.6)``),
+    because Klay has no constant primitive beyond ``true``/``false``, but those
+    slots are pre-filled with their values and dropped from the module's input
+    shape, so they never surface as runtime inputs. Klay evaluates the resulting
+    circuit arithmetically, so a constant node shared by several parents (they
+    are deduplicated by value) multiplies once per use, as written.
     """
-    if circuit.structure is BOOLEAN:
-        circuit, roots = _negation_normal_form(circuit, roots, frontier or {})
+    structure = circuit.structure
+    if isinstance(structure, DeMorganAlgebra):
+        circuit, roots = _negation_normal_form(
+            circuit, structure, roots, frontier or {}
+        )
     klay_circuit = klay.Circuit()
     node_to_klay: dict[int, klay.NodePtr] = {}
     root_ids = list(roots.keys())
@@ -266,26 +269,29 @@ def _wrap_with_constant_prefill(
 
 
 def _negation_normal_form(
-    circuit: Circuit, roots: dict[int, Symbol], frontier: Mapping[int, Symbol]
+    circuit: Circuit,
+    structure: DeMorganAlgebra,
+    roots: dict[int, Symbol],
+    frontier: Mapping[int, Symbol],
 ) -> tuple[Circuit, dict[int, Symbol]]:
     """``roots`` rewritten so that a negation applies only to an atom, and their circuit.
 
     An atom is a leaf, a constant or a ``frontier`` node; a negated identity is
-    the other identity. De Morgan's laws move a negation below a conjunction or
-    a disjunction, which holds in :data:`~deeplog.algebraic.BOOLEAN`. A subgraph
+    the other identity. ``structure`` is the circuit's, a De Morgan algebra, so
+    De Morgan's laws move a negation below a product or a sum. A subgraph
     already in this form is its own rewrite. Where a node must be built, the
     rewrite is built in a copy of ``circuit`` with the same node ids, and
     ``circuit`` is left as it was.
     """
-    product, sum_, negation = BOOLEAN.product, BOOLEAN.sum, BOOLEAN.negation
+    product, sum_, negation = structure.product, structure.sum, structure.negation
     dual = {product: sum_, sum_: product}
-    identities = {circuit.one_node: BOOLEAN.zero, circuit.zero_node: BOOLEAN.one}
+    identities = {circuit.one_node: structure.zero, circuit.zero_node: structure.one}
     target = circuit
 
     def writable() -> Circuit:
         nonlocal target
         if target is circuit:
-            target = copy.deepcopy(circuit, {id(BOOLEAN): BOOLEAN})
+            target = copy.deepcopy(circuit, {id(structure): structure})
         return target
 
     def atom(node: int) -> bool:
@@ -308,7 +314,7 @@ def _negation_normal_form(
             continue
         if operation not in dual and operation != negation:
             raise ValueError(
-                f"'{operation}' is not a connective of '{BOOLEAN.name}'; only "
+                f"'{operation}' is not a connective of '{structure.name}'; only "
                 f"'{product}', '{sum_}' and '{negation}' are."
             )
         if (
