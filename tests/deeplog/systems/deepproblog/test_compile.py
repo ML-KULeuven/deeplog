@@ -14,9 +14,11 @@ from deeplog import SymTensor
 from deeplog import enumeration
 from deeplog import reshape
 from deeplog import sampling
+from deeplog.grounding.prolog import JanusGrounder
 from deeplog.grounding.prolog import SimpleGrounder
 from deeplog.grounding.prolog import str_to_rules
 from deeplog.shape import get_all_symbols
+from deeplog.systems.deepproblog import KBestJanusGrounder
 from deeplog.systems.deepproblog import Solver
 from deeplog.systems.deepproblog import compile_to_module
 from deeplog.util import as_tuple
@@ -511,3 +513,76 @@ def test_a_ground_query_without_a_proof_has_probability_zero():
     module = compile_to_module(result, Compiler())
 
     torch.testing.assert_close(module(), torch.tensor([[0.0, 0.5]]))
+
+
+_SOLVERS = [
+    pytest.param(
+        lambda program: Solver(SimpleGrounder()).get_query_result(program), id="simple"
+    ),
+    pytest.param(
+        lambda program: Solver(JanusGrounder()).get_query_result(program),
+        id="janus",
+        marks=pytest.mark.skipif(not JanusGrounder.is_available(), reason="no janus"),
+    ),
+    pytest.param(
+        lambda program: KBestJanusGrounder(5).get_query_result(
+            program, evaluator=lambda label: 0.5
+        ),
+        id="kbest",
+        marks=pytest.mark.skipif(not JanusGrounder.is_available(), reason="no janus"),
+    ),
+]
+
+
+@pytest.mark.parametrize("solve", _SOLVERS)
+@pytest.mark.parametrize(
+    "program, expected",
+    [
+        ("0.5::a. 0.3::a. ?- a.", 0.65),
+        ("0.5::a. 0.3::b. a :- b. ?- a.", 0.65),
+        ("0.5::a. 0.3::a :- b. b. ?- a.", 0.65),
+        ("0.5::a. a. ?- a.", 1.0),
+        ("0.2::c(h); 0.8::c(t). 0.5::c(h). ?- c(h).", 0.6),
+    ],
+    ids=["two facts", "a fact and a rule", "a labeled rule", "a fact", "a disjunction"],
+)
+def test_each_probabilistic_clause_is_an_independent_cause(solve, program, expected):
+    """An atom holds when any clause proves it: ``P(a) = 1 - (1 - 0.5)(1 - 0.3)``."""
+    result = solve(tuple(str_to_rules(program)))
+
+    module = compile_to_module(result, Compiler())
+
+    torch.testing.assert_close(module(), torch.tensor([[expected]]))
+
+
+@pytest.mark.parametrize("solve", _SOLVERS)
+def test_a_neural_fact_and_a_rule_are_independent_causes(solve):
+    """``digit(x,0)`` holds when the network says 0 or ``blank(x)`` holds."""
+    program = (
+        "nn(m, [X], Y, [0..2]) :: digit(X, Y).\n0.5::blank(x).\n"
+        "digit(X, 0) :- blank(X).\n?- digit(x, 0)."
+    )
+    result = solve(tuple(str_to_rules(program)))
+    compiler = Compiler(
+        atom_builders={
+            ("m", 2, "probability"): partial(
+                NetworkPredicate, module=torch.nn.Identity(), domain=Domain.of(range(3))
+            )
+        }
+    )
+
+    module = compile_to_module(result, compiler)
+
+    # 1 - (1 - 0.2)(1 - 0.5)
+    torch.testing.assert_close(
+        module(torch.tensor([[[0.2, 0.3, 0.5]]])), torch.tensor([[0.6]])
+    )
+
+
+def test_a_probabilistic_clause_no_other_clause_proves_keeps_its_atoms():
+    """Only a predicate that another clause also proves is given atoms per clause."""
+    program = tuple(str_to_rules("0.5::a. 0.3::b. c :- a, b. ?- c."))
+
+    result = Solver(SimpleGrounder()).get_query_result(program)
+
+    assert result.labels == {("a",): ("0.5",), ("b",): ("0.3",)}

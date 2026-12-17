@@ -9,6 +9,7 @@ import pytest
 from deeplog.grounding.prolog import JanusProver
 from deeplog.grounding.prolog import UnknownPredicateException
 from deeplog.grounding.prolog.janus.prover import JANUS_AVAILABLE
+from deeplog.grounding.prolog.janus.prover import LOADED_PROGRAMS
 from deeplog.symbol import parse_symbol
 
 from ....testing_prolog import prolog_stack_limit
@@ -51,6 +52,56 @@ def test_the_same_clauses_load_into_one_module():
     assert prover.consult(FACTS) == prover.consult(list(FACTS))
     assert other.consult(FACTS) == prover.consult(FACTS)
     assert prover.consult(FACTS[:2]) != prover.consult(FACTS)
+
+
+def _program_modules() -> set[str]:
+    from janus_swi import janus
+
+    return {
+        row["Name"]
+        for row in janus.query(
+            "current_module(_Module), atom_string(_Module, Name),"
+            ' sub_string(Name, 0, _, _, "deeplog_program_")'
+        )
+    }
+
+
+def _consult_new_programs(prover: JanusProver, name: str) -> None:
+    for index in range(LOADED_PROGRAMS):
+        prover.consult([":- dynamic fact/1.", f"fact({name}({index}))."])
+
+
+def test_at_most_loaded_programs_stay_loaded():
+    prover = JanusProver(HERE / "toy_engine.pl")
+
+    _consult_new_programs(prover, "bounded")
+    _consult_new_programs(prover, "beyond")
+
+    assert len(_program_modules()) == LOADED_PROGRAMS
+
+
+def test_a_program_whose_module_was_reused_loads_again():
+    prover = JanusProver(HERE / "toy_engine.pl")
+    first = [":- dynamic fact/1.", "fact(p(first))."]
+    prover.consult(first)
+
+    _consult_new_programs(prover, "later")
+
+    assert _answers(prover, first, "p(X)") == {parse_symbol("p(first)")}
+
+
+def test_a_reused_module_holds_nothing_of_its_previous_program():
+    from janus_swi import janus
+
+    prover = JanusProver(HERE / "toy_engine.pl")
+    _consult_new_programs(prover, "previous")
+
+    module = prover.consult(["other(a)."])
+
+    assert not janus.query_once(
+        "atom_string(Module, Name), predicate_property(Module:fact(_), dynamic)",
+        {"Name": module},
+    )["truth"]
 
 
 def test_clauses_load_without_singleton_warnings(capfd):

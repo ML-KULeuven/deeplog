@@ -43,6 +43,7 @@ from ..parser import get_label
 from ..solver import EngineResult
 from ..solver import query_answers
 from ..transformation import remove_labeled_rules
+from ..transformation import separate_choices
 from .probabilistic_factory import ProbabilisticFactory
 
 
@@ -284,7 +285,9 @@ def _clauses(program: Program) -> tuple[str, ...]:
     programs are cached.
     """
     clauses = []
-    for rule in remove_labeled_rules(expand_annotated_disjunctions(program)):
+    for rule in expand_annotated_disjunctions(
+        separate_choices(remove_labeled_rules(program))
+    ):
         if is_query(rule) or is_constraint(rule):
             continue
         label = get_fact_label(rule)

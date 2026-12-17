@@ -22,7 +22,8 @@ The prover
 
 :class:`~deeplog.grounding.prolog.JanusProver` loads a prover module once.
 :meth:`~deeplog.grounding.prolog.janus.prover.JanusProver.consult` loads a program's clauses into
-a module of their own and returns its name, and
+a module of their own and returns its name. The 64 most recently consulted programs stay loaded,
+so query a program's module before consulting 64 others.
 :meth:`~deeplog.grounding.prolog.janus.prover.JanusProver.query` runs a goal in the prover's
 module. Builtins added with
 :meth:`~deeplog.grounding.prolog.janus.prover.JanusProver.add_builtin` belong to that prover, so

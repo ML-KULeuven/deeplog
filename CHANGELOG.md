@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.2.1] - 2026-12-17
+
+### Fixed
+- **Each probabilistic clause is a cause of its own, as in ProbLog** (glab #181, GitHub #2). An atom holds when any clause proves it, so `0.5::a. 0.3::a.` gives `a` the probability `1 - (1 - 0.5)(1 - 0.3) = 0.65`, as ProbLog 2.3.0 does. `Solver` made each probabilistic fact a plain fact before grounding, so every clause asserting `a` became the one leaf `a`, which took the first clause's label and dropped the others without a warning: the program gave 0.5. That leaf also hid the predicate's other clauses: `0.5::a. 0.3::b. a :- b.` gave 0.5, not 0.65; `0.5::a. a.` gave 0.5, not 1; and `digit(X, 0) :- blank(X).` beside `nn(m, [X], Y, [0..2]) :: digit(X, Y).` went unread. `KBestJanusGrounder` read a predicate's rules, but it too kept one label for an atom that two probabilistic clauses assert.
+  - Where a predicate has clauses other than its probabilistic ones, or two of those assert a common atom, each of its probabilistic clauses at position `n` now asserts the predicate's atoms as `p@n`, and a rule derives `p` from them, as the model zoo's ProbLog already does: `0.5::a. a :- b.` is grounded as `0.5::'a@0'. a :- 'a@0'. a :- b.`. The leaves, labels and disjunction variables of those clauses carry these names, such as `a@0` and `digit@0(x)`. Every other program is grounded as before, under the same names.
+- **A Janus grounder keeps at most 64 programs loaded** (glab #183). `JanusProver.consult` loaded every distinct program into a Prolog module of its own and never unloaded it, so `JanusGrounder` and `KBestJanusGrounder` grew with every new program: 5,000 programs of 50 probabilistic facts left 5,000 modules holding 42.6 MB. A run that repeats one program loads it once, and did not grow. The 64 most recently consulted programs now stay loaded, and a new program goes into the module of the least recently consulted one, whose predicates are abolished first, so the program finds it as it would a new module: the same 5,000 programs leave 64 modules, holding no more than after the first 200. Reusing modules is what bounds the memory: SWI-Prolog keeps an unloaded module (1.4 KB here) unless the whole process sets the flag `gc_code` to `module`.
+  - **Query a module `JanusProver.consult` returns before consulting 64 other programs**, as both grounders do. The modules are named `deeplog_program_<n>`, not after the program.
+
 ## [5.2.0] - 2026-12-15
 
 ### Added

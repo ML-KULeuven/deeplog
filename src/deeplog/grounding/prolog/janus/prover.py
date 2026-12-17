@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections import OrderedDict
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
@@ -30,6 +31,9 @@ except (ModuleNotFoundError, RuntimeError):
 
 #: The directory the ``deeplog`` file search path names.
 LIBRARY = Path(__file__).parent
+
+#: How many consulted programs stay loaded, the most recently consulted ones.
+LOADED_PROGRAMS = 64
 
 
 class JanusNotAvailableException(Exception):
@@ -73,19 +77,14 @@ class JanusProver:
     def consult(self, clauses: Iterable[str]) -> str:
         """Load ``clauses``, in order, into a module of their own, and return its name.
 
-        The module is named after the clauses, so the same clauses load once.
-        Loading them reports no singleton variables.
+        The :data:`~deeplog.grounding.prolog.janus.prover.LOADED_PROGRAMS` most
+        recently consulted programs stay loaded, whichever prover consulted
+        them, so consulting one of them again loads nothing. A new program takes
+        the module of the least recently consulted one once that many are
+        loaded, so query a module before consulting as many other programs.
+        Loading reports no singleton variables.
         """
-        text = "\n".join(clauses)
-        module = f"program_{hashlib.sha256(text.encode()).hexdigest()}"
-        if not janus.query_once(
-            "atom_string(Module, Name), current_module(Module)", {"Name": module}
-        )["truth"]:
-            # On the first line, so the clauses keep their line numbers.
-            janus.consult(
-                module, data=f":- style_check(-singleton). {text}", module=module
-            )
-        return module
+        return _PROGRAMS.load("\n".join(clauses))
 
     def query(
         self, goal: str, bindings: Mapping[str, object]
@@ -114,6 +113,64 @@ class JanusProver:
             apply_substitution(goal, answer)
             for answer in self._builtins[get_predicate(goal)](*goal[1:])
         ]
+
+
+class _Programs:
+    """The modules consulted programs are loaded in, at most :data:`LOADED_PROGRAMS`.
+
+    A program goes into a module no program is in, or else into the module of
+    the least recently consulted one, whose predicates are abolished first, so
+    the program finds it as it would a new module.
+    """
+
+    def __init__(self) -> None:
+        self._loaded: OrderedDict[str, str] = OrderedDict()
+        self._free = [
+            f"deeplog_program_{index}" for index in reversed(range(LOADED_PROGRAMS))
+        ]
+
+    def load(self, text: str) -> str:
+        """The module the program ``text`` is loaded in, loading it if it is not."""
+        key = hashlib.sha256(text.encode()).hexdigest()
+        module = self._loaded.get(key)
+        if module is not None:
+            self._loaded.move_to_end(key)
+            return module
+        module = self._free.pop() if self._free else self._loaded.popitem(last=False)[1]
+        try:
+            _clear(module)
+            # On the first line, so the clauses keep their line numbers.
+            janus.consult(
+                module, data=f":- style_check(-singleton). {text}", module=module
+            )
+        except BaseException:
+            self._free.append(module)
+            raise
+        self._loaded[key] = module
+        return module
+
+
+def _clear(module: str) -> None:
+    """Abolish every predicate ``module`` defines, its clauses and properties alike."""
+    predicates = [
+        (row["Name"], row["Arity"])
+        for row in janus.query(
+            "atom_string(Module, ModuleName), current_predicate(Module:_Name/Arity),"
+            " functor(_Head, _Name, Arity),"
+            " \\+ predicate_property(Module:_Head, imported_from(_)),"
+            " atom_string(_Name, Name)",
+            {"ModuleName": module},
+        )
+    ]
+    for name, arity in predicates:
+        janus.query_once(
+            "atom_string(Module, ModuleName), atom_string(Name, NameString),"
+            " abolish(Module:Name/Arity)",
+            {"ModuleName": module, "NameString": name, "Arity": arity},
+        )
+
+
+_PROGRAMS = _Programs()
 
 
 def _translate(err: PrologError) -> Exception | None:

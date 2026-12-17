@@ -47,6 +47,7 @@ from .proofs import FALSE
 from .proofs import conjoin
 from .proofs import disjoin
 from .transformation import remove_labeled_rules
+from .transformation import separate_choices
 
 
 @dataclass
@@ -78,8 +79,10 @@ def _detach_labels(
 ]:
     """Detach labels from a DeepProbLog program, yielding a plain grounder program.
 
-    The inverse of :func:`_reattach_labels`. Splits annotated disjunctions and
-    rule labels, then strips every ``::`` label off, returning
+    The inverse of :func:`_reattach_labels`. Moves rule labels to aux facts,
+    separates the probabilistic clauses
+    (:func:`~deeplog.systems.deepproblog.transformation.separate_choices`) and
+    splits annotated disjunctions, then strips every ``::`` label off, returning
     ``(plain program, open-predicate set, declarations, disjunctions)``: the
     plain program is the grounder's label-free input; ``open`` names the
     predicates whose facts are probabilistic leaves; ``declarations`` maps each
@@ -89,12 +92,13 @@ def _detach_labels(
     spelling, which :func:`~deeplog.systems.deepproblog.ad.instantiate` turns
     back into variables once the atoms are ground.
     """
-    split, variables = split_annotated_disjunctions(program)
-    transformed = list(remove_labeled_rules(split))
+    split, variables = split_annotated_disjunctions(
+        separate_choices(remove_labeled_rules(program))
+    )
     plain: list[RuleType] = []
     open_predicates: set[tuple[str, int]] = set()
     declarations: dict[tuple[str, int], list[tuple[Symbol, Symbol]]] = defaultdict(list)
-    for clause in transformed:
+    for clause in split:
         label = get_label(clause[1]) if is_fact(clause) else None
         if label is None:
             plain.append(clause)
@@ -125,8 +129,9 @@ def _reattach_labels(
     by matching it against the ``(atom_template, label_template)`` declarations
     :func:`_detach_labels` collected, then grounding the label through the match.
     Because ``remove_labeled_rules`` forces every label variable into the fact's
-    arguments, the ground atom fully determines its label, so this reproduces
-    exactly what an in-search engine would have recorded.
+    arguments, and ``separate_choices`` leaves no two clauses asserting a common
+    atom, the ground atom fully determines its label, so this reproduces exactly
+    what an in-search engine would have recorded.
     """
     labels: dict[Symbol, Symbol] = {}
     for ground_atom in leaves:
