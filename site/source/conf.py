@@ -121,7 +121,6 @@ nitpick_ignore = [
     ("py:class", "_StructureCast"),
     ("py:data", "_CAST_FUNCTIONS"),
     ("py:func", "_compile_conditional"),
-    ("py:meth", "_tagged_leaf_name"),
 ]
 
 myst_enable_extensions = [

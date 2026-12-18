@@ -37,6 +37,14 @@ def test_real_input_still_required():
         wrapped()
 
 
+def test_a_tensor_without_dimensions_matches_no_shape():
+    module = WrappedModule(
+        lambda x: x.sum(), SymTensor(["a", "b"]), SymTensor(["c", "d"])
+    )
+    with pytest.raises(ShapeMismatchException, match="needs at least 2, got 0"):
+        module(torch.ones(3, 2))
+
+
 def test_name_defaults_without_dunder_name():
     """``name`` is optional: an nn.Module instance has no ``__name__``."""
 

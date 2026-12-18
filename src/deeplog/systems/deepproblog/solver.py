@@ -79,7 +79,8 @@ def _detach_labels(
 ]:
     """Detach labels from a DeepProbLog program, yielding a plain grounder program.
 
-    The inverse of :func:`_reattach_labels`. Moves rule labels to aux facts,
+    The inverse of :func:`_reattach_labels`. Moves the labels of rules to aux facts
+    (:func:`~deeplog.systems.deepproblog.transformation.remove_labeled_rules`),
     separates the probabilistic clauses
     (:func:`~deeplog.systems.deepproblog.transformation.separate_choices`) and
     splits annotated disjunctions, then strips every ``::`` label off, returning

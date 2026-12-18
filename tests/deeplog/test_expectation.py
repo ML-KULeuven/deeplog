@@ -36,11 +36,16 @@ from deeplog import reshape
 from deeplog import sampling
 from deeplog import score_function
 from deeplog import with_structure
+from deeplog.algebraic import GODEL
+from deeplog.algebraic import MPE
+from deeplog.algebraic import PROBABILITY
+from deeplog.algebraic import Algebra
 from deeplog.formula.ast import fold
 from deeplog.formula.circuit_factory import CircuitFactory
 from deeplog.module.aggregation_modules import ExpectationModule
 from deeplog.shape import SymTensor
 from deeplog.shape import get_all_symbols
+from deeplog.symbol import structure_of
 
 from .testing_modules import Forecast
 
@@ -519,6 +524,110 @@ def test_an_expectation_in_mpe_is_its_most_probable_model(builder, body, value):
     torch.testing.assert_close(compiler.compile(formula)(), torch.tensor([[value]]))
 
 
+#: An algebra no registry knows: the most a model weighs, under ``1 - x``.
+_MAX_TIMES = Algebra(
+    name="max_times",
+    product="times",
+    product_fn=torch.mul,
+    sum="max",
+    sum_fn=torch.maximum,
+    negation="complement",
+    negation_fn=lambda x: 1 - x,
+)
+
+
+@pytest.mark.parametrize("algebra", [GODEL, _MAX_TIMES], ids=["godel", "max_times"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "=(X,a)_boolean",
+        "not =(X,b)_boolean",
+        "=(X,a)_boolean or =(Y,b)_boolean",
+        "not =(X,a)_boolean and not =(Y,a)_boolean",
+    ],
+)
+def test_an_expectation_is_counted_in_any_algebra_to_its_enumeration(algebra, body):
+    """Counting is a fast path: deleting it would change no value (glab #174).
+
+    ``w`` and ``v`` weigh as in :func:`_missing_mass_compiler`.
+    """
+    pytest.importorskip("pymvsdd")
+
+    def compile_with(aggregation_builders):
+        compiler = Compiler(
+            variables={
+                ("X",): Domain.of(["a", "b", "c"]),
+                ("Y",): Domain.of(["a", "b"]),
+            },
+            structures={algebra.name: algebra},
+            atom_builders={
+                ("w", 1, algebra.name): _SubWeight,
+                ("v", 1, algebra.name): partial(
+                    _SubWeight, domain=Domain.of(["a", "b"])
+                ),
+            },
+            aggregation_builders=aggregation_builders,
+        )
+        name, times = algebra.name, algebra.product
+        distribution = f"w(X)_{name} {times} v(Y)_{name}"
+        return compiler.compile(
+            parse_formula(f"expectation(X, Y; {distribution}): {body}")
+        )
+
+    counted = compile_with({})
+    enumerated = compile_with({"expectation": enumeration})
+
+    assert not any(isinstance(m, ExpectationModule) for m in counted.modules())
+    assert any(isinstance(m, ExpectationModule) for m in enumerated.modules())
+    torch.testing.assert_close(counted(), enumerated())
+
+
+@pytest.mark.parametrize("algebra", [PROBABILITY, MPE], ids=["probability", "mpe"])
+@pytest.mark.parametrize(
+    "aggregation_builders",
+    [{}, {"expectation": enumeration}, {"expectation": sampling(50)}],
+    ids=["counted", "enumerated", "sampled"],
+)
+def test_an_expectation_is_the_same_under_any_label_of_its_algebra(
+    algebra, aggregation_builders
+):
+    """A compiler may give an algebra any label: ``mine`` for probability (glab #175).
+
+    Its leaves, inputs and output keep the label, and its values are those under
+    the algebra's own name. MPE is counted over a smoothed circuit.
+    """
+    pytest.importorskip("pymvsdd")
+
+    def compile_with(label):
+        compiler = Compiler(
+            variables={
+                ("X",): Domain.of(["a", "b", "c"]),
+                ("Y",): Domain.of(["a", "b"]),
+            },
+            structures={label: algebra},
+            atom_builders={
+                ("w", 1, label): _SubWeight,
+                ("v", 1, label): partial(_SubWeight, domain=Domain.of(["a", "b"])),
+            },
+            aggregation_builders=aggregation_builders,
+        )
+        distribution = f"w(X)_{label} {algebra.product} v(Y)_{label}"
+        body = "=(X,a)_boolean or =(Y,b)_boolean"
+        return compiler.compile(
+            parse_formula(f"expectation(X, Y; {distribution}): {body}")
+        )
+
+    labelled = compile_with("mine")
+
+    assert {structure_of(s) for s in get_all_symbols(labelled.get_output_shape())} == {
+        "mine"
+    }
+    torch.manual_seed(0)
+    expected = compile_with(algebra.name)()
+    torch.manual_seed(0)
+    torch.testing.assert_close(labelled(), expected)
+
+
 class _HeadsTails(Predicate):
     """``c(X)`` over ``h, t``, weighed by the given probabilities."""
 
@@ -756,6 +865,34 @@ def test_an_expectation_over_a_network_runs_it_once_per_image(builder):
     compiler.compile(formula)(torch.randn(8, 1, 3))
 
     assert network.rows == [8]
+
+
+@pytest.mark.parametrize("builder", ["counted", "enumerated"])
+def test_an_expectation_over_a_network_builds_it_once(builder):
+    """Counting weighs ``=(X, b)`` by ``digit(img, b)``, which the network's module computes."""
+    calls = []
+    domain = Domain.of(["a", "b", "c"])
+
+    def digit(atoms):
+        calls.append(atoms)
+        return NetworkPredicate(atoms, module=_Softmax(), domain=domain)
+
+    compiler = Compiler(
+        variables={("X",): domain},
+        atom_builders={("digit", 2, "probability"): digit},
+        aggregation_builders={"enumerated": {"expectation": enumeration}}.get(
+            builder, {}
+        ),
+    )
+    formula = parse_formula(
+        "expectation(X; digit(img,X)_probability): not =(X,a)_boolean"
+    )
+    logits = torch.tensor([[[0.0, 1.0, 2.0]]])
+
+    value = compiler.compile(formula)(logits)
+
+    assert len(calls) == 1
+    torch.testing.assert_close(value, 1 - torch.softmax(logits, -1)[0, :, :1])
 
 
 def test_enumeration_counts_as_counting_does_in_log_space():

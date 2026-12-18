@@ -4,6 +4,7 @@
 from collections import defaultdict
 from collections.abc import Iterable
 from collections.abc import Sequence
+from itertools import count
 from typing import cast
 
 from deeplog import Symbol
@@ -18,10 +19,10 @@ from deeplog.grounding.prolog import is_constraint
 from deeplog.grounding.prolog import is_fact
 from deeplog.grounding.prolog import is_query
 
+from .ad import declare_branches
 from .ad import get_ad_branches
 from .ad import is_annotated_disjunction
 from .parser import create_labeled_atom
-from .parser import create_labeled_fact
 from .parser import get_atom
 from .parser import get_label
 
@@ -31,39 +32,80 @@ type Branches = list[tuple[Symbol, Symbol]]
 
 
 def remove_labeled_rules(program: Iterable[RuleType]) -> Iterable[RuleType]:
-    """Remove labeled rules from a program by introducing a new probabilistic fact and putting it in the body.
+    """Give each probabilistic clause that is no choice as written a choice of its own.
 
-    The aux fact is keyed on the head's arguments plus any variables that
-    appear in the label but not in the head (e.g. ``Idx`` in
-    ``classifier(Img, Idx) :: class(Img, Class) :- nth0(Idx, ..., Class)``).
-    Without those extra variables, the aux fact would unify with the head
-    fine, but the label term would still carry unbound variables, and the
-    resulting label probability lookup would be ambiguous.
+    A probabilistic fact is a choice as written, and so is an annotated
+    disjunction without a body whose values hold no variable
+    (:func:`~deeplog.systems.deepproblog.ad.declare_branches`). Every other
+    probabilistic clause chooses once for each grounding of its variables, as
+    in ProbLog: ``p::h :- b.`` becomes the fact ``p::aux(V).`` and the rule
+    ``h :- b, aux(V).``, and ``p1::h1; ...; pn::hn :- b.``, with a body or not,
+    the disjunction ``p1::aux(V, 0); ...; pn::aux(V, n-1).`` and a rule
+    ``hi :- b, aux(V, i).`` for each branch. ``V`` is the variables of the
+    clause in the order they first occur in its heads, its labels and its
+    body, less those that occur only under a negation, which binds none. Each
+    clause gets a predicate ``aux<k>`` of its own, named apart from every name
+    in the program. Every other clause is unchanged.
     """
-    nr_aux_facts = 0
-    for rule in program:
-        head = rule[1]
-        label = get_label(head) if not is_fact(rule) else None
-        if label is not None:
-            head = get_atom(head)
-            seen: set = set()
-            for v in get_term_variables(head):
-                seen.add(v)
-            extra_label_vars: list = []
-            for v in get_term_variables(label):
-                if v not in seen:
-                    seen.add(v)
-                    extra_label_vars.append(v)
-            aux_symbol = (f"aux{nr_aux_facts}", *head[1:], *extra_label_vars)
-            nr_aux_facts += 1
-            aux_fact = create_labeled_fact(aux_symbol, label)
-            new_rule = create_rule(
-                [head], list(flatten_symbol(rule[2], ",")) + [aux_symbol]
-            )
-            yield aux_fact
-            yield new_rule
-        else:
+    rules = list(program)
+    used = _names(rules)
+    fresh = (f"aux{k}" for k in count() if f"aux{k}" not in used)
+    for rule in rules:
+        branches = list(flatten_symbol(rule[1], ";"))
+        if any(get_label(branch) is None for branch in branches):
             yield rule
+            continue
+        heads = [get_atom(branch) for branch in branches]
+        labels = [cast("Symbol", get_label(branch)) for branch in branches]
+        if is_fact(rule) and (
+            len(heads) == 1
+            or not any(map(_is_non_ground, declare_branches(heads)[1].values))
+        ):
+            yield rule
+            continue
+        variables = _variables([*heads, *labels, *_outside_negation(rule[2])])
+        name = next(fresh)
+        values = [()] if len(heads) == 1 else [((str(k),),) for k in range(len(heads))]
+        choices = [(name, *variables, *value) for value in values]
+        yield create_rule(
+            [
+                create_labeled_atom(choice, label)
+                for choice, label in zip(choices, labels, strict=True)
+            ],
+            [],
+        )
+        body = [] if is_fact(rule) else list(flatten_symbol(rule[2], ","))
+        for head, choice in zip(heads, choices, strict=True):
+            yield create_rule([head], [*body, choice])
+
+
+def _variables(terms: Iterable[Symbol]) -> list[Symbol]:
+    """The variables of ``terms``, each once, in the order they first occur."""
+    return list(
+        dict.fromkeys(
+            variable for term in terms for variable in get_term_variables(term)
+        )
+    )
+
+
+def _outside_negation(goal: Symbol) -> Iterable[Symbol]:
+    """The literals of the body ``goal`` that are under no ``not``."""
+    if len(goal) == 3 and goal[0] in (",", ";"):
+        yield from _outside_negation(goal[1])
+        yield from _outside_negation(goal[2])
+    elif not (len(goal) == 2 and goal[0] == "not"):
+        yield goal
+
+
+def _names(terms: Iterable[Symbol]) -> set[str]:
+    """Every name in ``terms``: each functor and each constant."""
+    names: set[str] = set()
+    stack = list(terms)
+    while stack:
+        term = stack.pop()
+        names.add(cast("str", term[0]))
+        stack.extend(cast("tuple[Symbol, ...]", term[1:]))
+    return names
 
 
 def separate_choices(program: Iterable[RuleType]) -> list[RuleType]:

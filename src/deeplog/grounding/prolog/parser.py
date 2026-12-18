@@ -282,8 +282,12 @@ def parse_rule(
     atom is read, so extensions reuse this for their own surface syntax. Every
     ``_`` is a variable of its own, as in Prolog: it is named ``_1``, ``_2``,
     ... with names the clause does not already use.
+
+    Raises:
+        ValueError: If ``line`` does not end in a full stop.
     """
-    assert line[-1] == "."
+    if not line.endswith("."):
+        raise ValueError(f"The clause {line!r} does not end in a full stop.")
     line = line[:-1]
     functor = "?-" if "?-" in line else ":-"
     head_str = line
@@ -321,8 +325,7 @@ def iter_clauses(code: str) -> Iterable[str]:
     inside argument positions never split. Clauses may share a line or span
     several lines (newlines inside a clause are folded to spaces). ``#``
     comment lines are skipped. A trailing fragment without its terminator is
-    yielded as-is so the rule parser reports it instead of dropping it
-    silently.
+    yielded as it is, and :func:`parse_rule` refuses it.
     """
     text = "\n".join(
         line for line in code.split("\n") if not line.lstrip().startswith("#")

@@ -38,8 +38,6 @@ import torch
 from torch import Tensor
 
 from ...algebraic import BOOLEAN
-from ...algebraic import LOGPROBABILITY
-from ...algebraic import MPE
 from ...algebraic import PROBABILITY
 from ...algebraic import Algebra
 from ...algebraic import AlgebraicStructure
@@ -76,7 +74,7 @@ from ..ast import Transformation
 from ..ast import UnaryOp
 from ..ast import fold
 from ..ast import map_children
-from ..ast import operands
+from ..ast import subformulas
 from ..circuit_factory import CircuitFactory
 from ..circuit_node import transform_nodes
 from .builder_protocols import AggregationBuilder
@@ -93,19 +91,18 @@ def weighted_model_count(
 
     An expectation is counted when its body is a boolean circuit lump, every leaf
     of which tests one of its binders for a named value of the binder's domain,
-    and its distribution, in probability, log-probability or MPE, is a product of
-    atoms, one for each binder and mentioning only that binder, as an argument. The leaf testing ``V`` for
-    ``v`` then weighs as ``V``'s factor with ``v`` substituted, which its
-    predicate reads as ``V`` holding ``v``, since the argument's sort is ``V``'s
-    domain. Expectations over one circuit,
-    counted into one algebra, whose factors agree on the binders they share, are
-    one group, and each group takes one knowledge compilation, over the group's
+    and its distribution, in an :class:`~deeplog.algebraic.Algebra`, is a product
+    of atoms, one for each binder and mentioning only that binder, as an
+    argument. The leaf testing ``V`` for ``v`` then weighs as ``V``'s factor with
+    ``v`` substituted, which its predicate reads as ``V`` holding ``v``, since the
+    argument's sort is ``V``'s domain. Expectations over one circuit, counted
+    into one algebra, whose factors agree on the binders they share, are one
+    group, and each group takes one knowledge compilation, over the group's
     binders in the order the compiler's ``variable_order`` gives them. Outside a
     :class:`~deeplog.algebraic.NeutralAlgebra`, such as MPE, the compiled circuit
     is smoothed (:func:`~deeplog.circuit.transform.smooth_circuit`), so it still
-    weighs every assignment. A group reaching
-    two values of one binder compiles with mv-sdd, which ``pydeeplog[mvsdd]``
-    installs. Every other expectation, and every one in a group whose knowledge
+    weighs every assignment. A group reaching two values of one binder compiles
+    with mv-sdd, which ``pydeeplog[mvsdd]`` installs. Every other expectation, and every one in a group whose knowledge
     compiler is not installed, is enumerated (:func:`enumeration`).
     """
     columns: dict[int, tuple[DeepLogModule, int]] = {}
@@ -136,7 +133,7 @@ def enumeration(
     for node in nodes:
         body, algebra, variables = _distribution(node, lowering)
         if not variables:
-            columns.append((lowering.lower(Transformation(algebra.name, body)), 0))
+            columns.append((lowering.lower(Transformation(_label(node), body)), 0))
         else:
             columns += _expect([(node, body, algebra, variables)], lowering)
     return columns
@@ -215,20 +212,18 @@ def sampling(
 # -- Counting -----------------------------------------------------------------
 
 
-# The algebras in which an expectation is counted, by identity.
-_COUNTED: tuple[Algebra, ...] = (PROBABILITY, LOGPROBABILITY, MPE)
-
-
 @dataclass
 class _Group:
     """Expectations counted together: one circuit, one algebra, agreeing factors.
 
-    ``factors`` maps each binder to its factor atom, bare. ``domains`` maps each binder to its
-    named values, and ``members`` pairs each expectation with its body.
+    ``structure`` is the algebra's label. ``factors`` maps each binder to its
+    factor atom, bare. ``domains`` maps each binder to its named values, and
+    ``members`` pairs each expectation with its body.
     """
 
     circuit: Circuit
     algebra: Semiring
+    structure: str
     factors: dict[Symbol, Symbol]
     domains: dict[Symbol, Domain] = field(default_factory=dict)
     members: list[tuple[Aggregation, CircuitNode]] = field(default_factory=list)
@@ -237,7 +232,7 @@ class _Group:
         """Whether ``reading`` counts with this group's circuit, algebra and factors."""
         if reading.body.circuit is not self.circuit:
             return False
-        if reading.algebra is not self.algebra:
+        if reading.algebra is not self.algebra or reading.structure != self.structure:
             return False
         if any(
             self.factors.get(binder, factor) != factor
@@ -271,6 +266,7 @@ class _Reading:
 
     body: CircuitNode
     algebra: Semiring
+    structure: str
     factors: dict[Symbol, Symbol]
     domains: dict[Symbol, Domain]
 
@@ -285,7 +281,12 @@ def _groups(nodes: Sequence[Aggregation], lowering: Lowering) -> list[_Group]:
             continue
         group = next((group for group in groups if group.admits(reading)), None)
         if group is None:
-            group = _Group(reading.body.circuit, reading.algebra, reading.factors)
+            group = _Group(
+                reading.body.circuit,
+                reading.algebra,
+                reading.structure,
+                reading.factors,
+            )
             groups.append(group)
         group.factors.update(reading.factors)
         group.domains.update(reading.domains)
@@ -298,18 +299,18 @@ def _read(node: Aggregation, lowering: Lowering, tests: _Tests) -> _Reading | No
     body = node.child
     if not isinstance(body, CircuitNode) or body.feeders:
         return None
-    if body.structure != BOOLEAN.name or len(node.params) > 1:
+    if body.circuit.structure is not BOOLEAN or len(node.params) > 1:
         return None
     if not node.params:
         tested = tests.of(body)
         if tested is None or tested:
             return None
-        return _Reading(body, PROBABILITY, {}, {})
+        return _Reading(body, PROBABILITY, _label(node), {}, {})
     (distribution,) = node.params
     if not isinstance(distribution, CircuitNode) or distribution.feeders:
         return None
     algebra = distribution.circuit.structure
-    if not isinstance(algebra, Algebra) or algebra not in _COUNTED:
+    if not isinstance(algebra, Algebra):
         return None
     factors = _factors(distribution, node.binders, lowering)
     if factors is None or set(factors) != set(node.binders):
@@ -320,7 +321,7 @@ def _read(node: Aggregation, lowering: Lowering, tests: _Tests) -> _Reading | No
     tested = tests.of(body)
     if tested is None or not tested <= domains.keys():
         return None
-    return _Reading(body, algebra, dict(factors), domains)
+    return _Reading(body, algebra, _label(node), dict(factors), domains)
 
 
 def _direct(atom: Symbol, binder: Symbol) -> bool:
@@ -459,8 +460,8 @@ def _count(group: _Group, lowering: Lowering) -> dict[int, tuple[DeepLogModule, 
     roots = group.roots
     algebra = group.algebra
     assert isinstance(algebra, Algebra)
-    weight = partial(_weight, group.factors, algebra.name)
-    leaf = partial(_weight_leaf, group.factors, algebra.name)
+    weight = partial(_weight, group.factors, group.structure)
+    leaf = partial(_weight_leaf, group.factors, group.structure)
     counted, node_map = knowledge_compile(
         group.circuit,
         roots,
@@ -485,7 +486,7 @@ def _count(group: _Group, lowering: Lowering) -> dict[int, tuple[DeepLogModule, 
         }
     # The missing weights' sums are lumps of one circuit; their complements cannot
     # be, since a compiled circuit only complements a leaf.
-    factory = CircuitFactory({algebra.name: algebra})
+    factory = CircuitFactory({group.structure: algebra})
 
     def apply(operator: str, *operands: FormulaNode) -> FormulaNode:
         if len(operands) == 1:
@@ -504,7 +505,9 @@ def _count(group: _Group, lowering: Lowering) -> dict[int, tuple[DeepLogModule, 
     counts = list(dict.fromkeys(finals.values()))
     reached = set(counted.reachable_symbol_names(counts))
     fed = tuple((name, feeder) for name, feeder in feeders.items() if name in reached)
-    module = lowering.lower(*(CircuitNode(counted, count, fed) for count in counts))
+    module = lowering.lower(
+        *(CircuitNode(counted, count, group.structure, fed) for count in counts)
+    )
     return {
         id(node): (module, counts.index(finals[id(node)])) for node, _ in group.members
     }
@@ -590,7 +593,7 @@ def _distribution(
             factor, or a leaf that is not boolean reads a binder that may be
             missing.
     """
-    if node.child.structure != BOOLEAN.name:
+    if not _boolean(node.child, lowering):
         raise ValueError(
             f"An expectation's body is a boolean formula, got {node.child}."
         )
@@ -644,6 +647,20 @@ def _distribution(
     return node.child, algebra, tuple(variables)
 
 
+def _label(node: Aggregation) -> str:
+    """The label of ``node``'s algebra: its distribution's, or probability's."""
+    assert node.structure is not None, "an expectation has an algebra"
+    return node.structure
+
+
+def _boolean(node: FormulaNode, lowering: Lowering) -> bool:
+    """Whether ``node`` is a value of :data:`~deeplog.algebraic.BOOLEAN`, under any label."""
+    return (
+        node.structure is not None
+        and lowering.compiler.algebra(node.structure) is BOOLEAN
+    )
+
+
 def _product_operands(
     distribution: FormulaNode, algebra: Semiring
 ) -> list[FormulaNode]:
@@ -655,7 +672,7 @@ def _product_operands(
         if isinstance(node, BinaryOp) and node.operator == algebra.product:
             stack.extend((node.rhs, node.lhs))
             continue
-        if isinstance(node, CircuitNode) and node.structure == algebra.name:
+        if isinstance(node, CircuitNode) and node.circuit.structure is algebra:
             operation, below = node.circuit.operation(node.node)
             if operation == algebra.product:
                 stack.extend(_part(node, part) for part in reversed(below))
@@ -670,28 +687,19 @@ def _part(lump: CircuitNode, node: int) -> CircuitNode:
     return CircuitNode(
         lump.circuit,
         node,
+        lump.structure,
         tuple((name, fed) for name, fed in lump.feeders if name in reached),
     )
 
 
 def _mentioned(formula: FormulaNode, binders: Sequence[Symbol]) -> set[Symbol]:
     """The ``binders`` that occur in an atom of ``formula``."""
-    found: set[Symbol] = set()
-    seen: set[int] = set()
-    stack = [formula]
-    while stack:
-        node = stack.pop()
-        if id(node) in seen:
-            continue
-        seen.add(id(node))
-        if isinstance(node, Atom):
-            atom = unwrap_structure(node.atom)
-            found.update(_over(atom, binders))
-        elif isinstance(node, CircuitNode):
-            stack.extend(node.children)
-        else:
-            stack.extend(operands(node))
-    return found
+    return {
+        binder
+        for node in subformulas([formula])
+        if isinstance(node, Atom)
+        for binder in _over(unwrap_structure(node.atom), binders)
+    }
 
 
 def _presence(binder: Symbol) -> Symbol:
@@ -705,24 +713,15 @@ def _check_leaves(body: FormulaNode, binders: Sequence[Symbol]) -> None:
     Raises:
         ValueError: If a leaf over one of ``binders`` is not boolean.
     """
-    seen: set[int] = set()
-    stack = [body]
-    while stack:
-        node = stack.pop()
-        if id(node) in seen:
+    for node in subformulas([body]):
+        if not isinstance(node, Atom):
             continue
-        seen.add(id(node))
-        if isinstance(node, Atom):
-            over = _over(unwrap_structure(node.atom), binders)
-            if over and node.structure != BOOLEAN.name:
-                raise ValueError(
-                    f"{node} reads {symbol_to_pretty_string(over[0])}, which may "
-                    f"have no value; only a boolean leaf is false there."
-                )
-        elif isinstance(node, CircuitNode):
-            stack.extend(node.children)
-        else:
-            stack.extend(operands(node))
+        over = _over(unwrap_structure(node.atom), binders)
+        if over and node.structure != BOOLEAN.name:
+            raise ValueError(
+                f"{node} reads {symbol_to_pretty_string(over[0])}, which may "
+                f"have no value; only a boolean leaf is false there."
+            )
 
 
 def _present(
@@ -757,7 +756,7 @@ def _present_lumps(
     column.
     """
     circuit = lumps[0].circuit
-    structure = circuit.structure.name
+    structure = lumps[0].structure
     feeders = {name: fed for lump in lumps for name, fed in lump.feeders}
     over: dict[Symbol, list[Symbol]] = {}
     for name in circuit.reachable_symbol_names([lump.node for lump in lumps]):
@@ -770,8 +769,9 @@ def _present_lumps(
     renamed = {bare: ("@present", bare) for bare in over}
     moved = transform_nodes(
         *lumps,
-        target_structure=structure,
-        leaf_mapping=lambda bare: renamed.get(bare, bare),
+        target_structure=circuit.structure,
+        label=structure,
+        leaf_mapping=lambda bare: with_structure(renamed.get(bare, bare), structure),
     )
     conjunctions = _constructed(
         [
@@ -795,6 +795,7 @@ def _present_lumps(
         CircuitNode(
             new.circuit,
             new.node,
+            new.structure,
             tuple(
                 (name, _present_formula(formula, binders))
                 for name, formula in lump.feeders
@@ -842,7 +843,9 @@ def _present_formula(formula: FormulaNode, binders: Sequence[Symbol]) -> Formula
 
 
 def _agree(group: list[_Member], member: _Member) -> bool:
-    """Whether ``member``'s variables agree with ``group``'s where they share inputs."""
+    """Whether ``member`` is in ``group``'s algebra, under its label, and its variables agree with ``group``'s where they share inputs."""
+    if _label(member[0]) != _label(group[0][0]):
+        return False
     ours = [v for m in group for v in m[3] if v.inputs]
     return all(v == w for v in member[3] for w in ours if set(v.inputs) & set(w.inputs))
 
@@ -858,6 +861,7 @@ def _expect(
     Members share variables that are equal, a scale excepted, and bodies that
     are equal.
     """
+    structure = _label(members[0][0])
     algebra = members[0][2]
     variables: list[_Variable] = []
     bodies: list[FormulaNode] = []
@@ -879,7 +883,7 @@ def _expect(
     distinct = list(dict.fromkeys(expectations))
     module = ExpectationModule(
         lowering.lower(
-            *(Transformation(algebra.name, body) for body in _present(bodies, missing))
+            *(Transformation(structure, body) for body in _present(bodies, missing))
         ),
         [
             WeightedVariable(

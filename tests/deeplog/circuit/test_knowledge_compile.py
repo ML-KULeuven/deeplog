@@ -59,7 +59,7 @@ def _count(*nodes, leaf_mapping=None, variables=None, variable_order=None):
         leaf_mapping=leaf_mapping or partial(with_structure, structure="probability"),
         variable_order=variable_order,
     )
-    return tuple(CircuitNode(counted, node_map[root]) for root in roots)
+    return tuple(CircuitNode(counted, node_map[root], "probability") for root in roots)
 
 
 def _variable(name, occurrence, values):

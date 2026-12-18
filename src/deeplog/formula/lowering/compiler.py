@@ -12,6 +12,7 @@ from typing import overload
 
 from ...algebraic import BOOLEAN
 from ...algebraic import AlgebraicStructure
+from ...algebraic import Semiring
 from ...algebraic import get_algebraic_structure
 from ...module.deeplog_module import DeepLogModule
 from ...module.reshape import reshape
@@ -36,6 +37,7 @@ from .default_builders import default_aggregation_builders
 from .default_builders import default_atom_builders
 from .default_builders import default_transformation_builders
 from .lowering import Lowering
+from .transform_cast import build_iverson
 
 
 class Compiler:
@@ -48,7 +50,9 @@ class Compiler:
     ``aggregation_builders`` and ``transformation_builders`` add builders, keyed
     by predicate, operation and pair of algebras, and each wins over the default
     registered for its key. An aggregation whose operation has no builder is computed by
-    :func:`~deeplog.formula.lowering.reduction.reduction`.
+    :func:`~deeplog.formula.lowering.reduction.reduction`, and a cast from boolean
+    into a semiring that has none by the Iverson bracket, which takes true to the
+    semiring's one and false to its zero.
 
     The value test ``=/2`` is the compiler's own: it reads a variable's value as
     its position in the variable's domain (:meth:`domain`), which only the
@@ -232,6 +236,23 @@ class Compiler:
     ) -> AtomBuilder | None:
         """The builder of the ``functor``/``arity`` atoms in ``structure``, or ``None``."""
         return self._atom_builders.get((functor, arity, structure))
+
+    def _transformation_builder(
+        self, source: str, target: str
+    ) -> TransformationBuilder | None:
+        """The builder casting ``source``'s values into ``target``, or ``None``.
+
+        The one given or registered for the pair, else, from boolean into a
+        semiring, the Iverson bracket, which takes true to the semiring's one and
+        false to its zero.
+        """
+        builder = self._transformation_builders.get((source, target))
+        if builder is not None:
+            return builder
+        algebra = self.algebra(target)
+        if self.algebra(source) is BOOLEAN and isinstance(algebra, Semiring):
+            return partial(build_iverson, algebra=algebra)
+        return None
 
     def declaring(
         self,

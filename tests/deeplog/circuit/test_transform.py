@@ -323,8 +323,10 @@ class TestCircuitNodeTransform:
         b = src.get_leaf_node(("b",))
         root = src.get_operator("and")(a, b)
 
-        cn = CircuitNode(src, root)
-        (result,) = transform_nodes(cn, target_structure="probability")
+        cn = CircuitNode(src, root, "boolean")
+        (result,) = transform_nodes(
+            cn, target_structure="probability", label="probability"
+        )
 
         assert isinstance(result, CircuitNode)
         assert result.circuit.structure.name == "probability"
@@ -340,9 +342,11 @@ class TestTransformNodes:
         root1 = src.get_operator("and")(a, b)
         root2 = src.get_operator("or")(a, b)
 
-        cn1 = CircuitNode(src, root1)
-        cn2 = CircuitNode(src, root2)
-        r1, r2 = transform_nodes(cn1, cn2, target_structure="probability")
+        cn1 = CircuitNode(src, root1, "boolean")
+        cn2 = CircuitNode(src, root2, "boolean")
+        r1, r2 = transform_nodes(
+            cn1, cn2, target_structure="probability", label="probability"
+        )
 
         assert r1.circuit is r2.circuit
         assert r1.circuit.structure.name == "probability"
@@ -357,7 +361,9 @@ class TestTransformNodes:
         root = src.get_operator("not")(a)
 
         (result,) = transform_nodes(
-            CircuitNode(src, root), target_structure="probability"
+            CircuitNode(src, root, "boolean"),
+            target_structure="probability",
+            label="probability",
         )
 
         assert result.circuit.structure.name == "probability"
@@ -369,9 +375,11 @@ class TestTransformNodes:
         root1 = src.get_operator("not")(a)
         root2 = src.get_operator("not")(root1)
 
-        cn1 = CircuitNode(src, root1)
-        cn2 = CircuitNode(src, root2)
-        r1, r2 = transform_nodes(cn1, cn2, target_structure="probability")
+        cn1 = CircuitNode(src, root1, "boolean")
+        cn2 = CircuitNode(src, root2, "boolean")
+        r1, r2 = transform_nodes(
+            cn1, cn2, target_structure="probability", label="probability"
+        )
 
         assert len(r1.circuit.leaf_nodes) == 1
 
@@ -383,14 +391,15 @@ class TestTransformNodes:
 
         with pytest.raises(ValueError, match="same circuit"):
             transform_nodes(
-                CircuitNode(src1, a),
-                CircuitNode(src2, b),
+                CircuitNode(src1, a, "boolean"),
+                CircuitNode(src2, b, "boolean"),
                 target_structure="probability",
+                label="probability",
             )
 
     def test_transform_nodes_empty_raises(self):
         with pytest.raises(ValueError, match="At least one"):
-            transform_nodes(target_structure="probability")
+            transform_nodes(target_structure="probability", label="probability")
 
 
 class TestIncrementalTarget:
@@ -425,9 +434,10 @@ class TestIncrementalTarget:
 
         # Batched: one transform_nodes over both roots — same operators.
         b1, b2 = transform_nodes(
-            CircuitNode(src, root1),
-            CircuitNode(src, root2),
+            CircuitNode(src, root1, "boolean"),
+            CircuitNode(src, root2, "boolean"),
             target_structure="probability",
+            label="probability",
         )
         assert b1.circuit is b2.circuit
         assert b1.circuit._get_node(b1.node).node_type == "times"

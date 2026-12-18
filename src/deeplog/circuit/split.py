@@ -2,11 +2,11 @@
 """Lower a circuit across the operators its backend has no node for.
 
 A backend builds its graph out of a semiring's product, sum and complement, so
-an operator that is none of those — a semifield's ``divide`` — has no node. The
-graph is *cut* at such a node: the operand subgraphs are lowered as roots of
-one ordinary lowering, the algebra's own ``operator_fns`` entry combines
-their output columns, and the resulting value is handed to the circuit above the
-cut as an ordinary leaf.
+an operator that is none of those, such as a semifield's ``divide``, has no node,
+and neither has a complement Klay cannot apply. The graph is *cut* at such a
+node: the operand subgraphs are lowered as roots of one ordinary lowering, the
+algebra's own ``operator_fns`` entry combines their output columns, and the
+resulting value is handed to the circuit above the cut as an ordinary leaf.
 
 The region above the cuts is the same circuit lowered again, *bounded* at them:
 each cut is an input slot named for the value that feeds it (``frontier``, down
@@ -27,6 +27,7 @@ from ..shape import SymTensor
 from ..shape import get_all_symbols
 from ..symbol import Symbol
 from ..symbol import with_structure
+from .backends import routes
 from .circuit import Circuit
 
 
@@ -37,23 +38,23 @@ if TYPE_CHECKING:
 def find_cuts(
     circuit: Circuit,
     root_ids: list[int],
-    routed: frozenset[str],
+    backend: str,
     frontier: Mapping[int, Symbol] | None = None,
 ) -> set[int]:
-    """Operator nodes reachable from ``root_ids`` that ``routed`` does not cover.
+    """Operator nodes reachable from ``root_ids`` that ``backend`` does not route.
 
-    ``routed`` is :func:`~deeplog.circuit.backends.routed_operators` for the
-    backend lowering this circuit. Only operator nodes can be cut: leaves,
-    constants and nodes already on ``frontier`` are values the backend seeds
-    itself.
+    Whether it routes one is :func:`~deeplog.circuit.backends.routes`. Only
+    operator nodes can be cut: leaves, constants and nodes already on
+    ``frontier`` are values the backend seeds itself.
     """
     operators = circuit.structure.operators
+    bounded = frontier or {}
     return {
         node_id
         for node_id in circuit._iter_topological(root_ids, frontier)
-        if node_id not in (frontier or ())
-        and (node_type := circuit._get_node(node_id).node_type) in operators
-        and node_type not in routed
+        if node_id not in bounded
+        and circuit.operation(node_id)[0] in operators
+        and not routes(backend, circuit, node_id, bounded)
     }
 
 
@@ -158,9 +159,8 @@ def _value_symbol(circuit: Circuit, node_id: int) -> Symbol:
 
     Keyed by node id rather than descriptive, since circuits deduplicate leaves
     but not operators: two distinct nodes can apply the same operator to the same
-    operands, and these names have to tell their columns apart. Spelled and
-    labelled the way a lump's root is at a boundary
-    (:meth:`~deeplog.formula.circuit_factory.CircuitFactory.create_transformation`).
+    operands, and these names have to tell their columns apart. Labelled with
+    the circuit's algebra.
     """
     return with_structure((f"{circuit.name}_n{node_id}",), circuit.structure.name)
 

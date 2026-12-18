@@ -33,8 +33,8 @@ def test_comments_and_blank_lines_are_skipped():
     assert len(rules) == 2
 
 
-def test_missing_terminator_is_an_error():
-    with pytest.raises(AssertionError):
+def test_a_clause_without_its_full_stop_is_refused():
+    with pytest.raises(ValueError, match="'b' does not end in a full stop"):
         tuple(str_to_rules("a. b"))
 
 

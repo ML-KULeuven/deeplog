@@ -28,57 +28,52 @@ from .reshape import construct_transformation
 
 
 class AggregationModule(DeepLogModule):
-    """Aggregate a body's columns over every assignment of its binders.
+    """Reduce columns over every assignment of their binders.
 
-    The body gives its columns behind their symbols an axis for each binder
-    they hold, in the order they first occur there: the columns at each value
-    of that binder. A binder no column holds ranges over its domain all the
-    same.
+    It is a vertex of a :class:`~deeplog.module.module_circuit.ModuleCircuit`
+    that reads columns holding its binders and gives columns holding none, so
+    the circuit gives it its input with an axis for each binder the columns
+    hold, behind their symbols, in the order they first occur there: the
+    columns at each value of that binder. A binder no column holds ranges over
+    its domain all the same.
 
     Example (sum over a single variable ``X`` with a 3-element domain):
-    ``output = sum(body(X=v) for v in domain)``, the body's column given with
-    an axis of 3 for ``X``.
+    ``output = sum(p(X=v) for v in domain)``, the column ``p(X)`` given with an
+    axis of 3 for ``X``.
     """
 
     def __init__(
         self,
         binders: Sequence[tuple[Symbol, int]],
-        body: DeepLogModule,
-        reductions: Sequence[tuple[str, AggregationFn, Sequence[Symbol]]],
+        columns: Sequence[Symbol],
+        reductions: Sequence[tuple[Symbol, AggregationFn, Sequence[Symbol]]],
     ):
-        """Configure the reductions of ``body``'s columns.
+        """Configure the reductions of ``columns``.
 
-        The output is a column per reduction, named ``(name, ("binders",
-        *binders), *columns)`` for the columns it reads, and labelled with the
-        algebra of the first. The inputs are ``body``'s.
+        The input is ``columns``, as one tensor, and the output a column per
+        reduction.
 
         Args:
             binders: Each binder with the size of its domain.
-            body: Outputs one symbolic tensor, its columns over the binders.
-            reductions: For each output column, the name identifying the
-                reduction, its aggregator, and the columns of ``body`` it
-                reads, which it receives, in order, each of shape ``(batch,
-                assignments, 1)``, the assignments in row-major order of
-                ``binders``.
+            columns: The columns reduced.
+            reductions: For each output, its column, its aggregator, and the
+                ``columns`` it reads, which it receives, in order, each of shape
+                ``(batch, assignments, 1)``, the assignments in row-major order
+                of ``binders``.
 
         Raises:
-            ValueError: If there is no binder, ``body`` outputs other than one
-                symbolic tensor, or a reduction reads no column.
+            ValueError: If there is no binder, or a reduction reads no column.
         """
         if not binders:
             raise ValueError("Aggregation requires at least one binder.")
-        output = body.get_output_shape()
-        if not isinstance(output, SymTensor):
-            raise ValueError(f"A body outputs one symbolic tensor, got {output!r}.")
         variables = tuple(variable for variable, _ in binders)
-        columns = list(output)
-        names = []
-        for name, _, read in reductions:
+        columns = list(columns)
+        for column, _, read in reductions:
             if not read:
-                raise ValueError(f"The reduction {name!r} reads no column.")
-            reduced = (name, ("binders", *variables), *map(without_structure, read))
-            names.append(retag(reduced, read[0]))
-        super().__init__(body.get_input_shape(), SymTensor(names))
+                raise ValueError(f"The column {column} reduces no column.")
+        super().__init__(
+            SymTensor(columns), SymTensor([column for column, _, _ in reductions])
+        )
         held = [
             variable
             for variable in dict.fromkeys(
@@ -86,20 +81,19 @@ class AggregationModule(DeepLogModule):
             )
             if variable in variables
         ]
-        #: The body's axes in the order of the binders, and the positions among
-        #: the binders of those the body gives no axis for.
+        #: The input's axes in the order of the binders, and the positions among
+        #: the binders of those it has no axis for.
         self._order = tuple(2 + held.index(v) for v in variables if v in held)
         self._missing = tuple(k for k, v in enumerate(variables) if v not in held)
         self._sizes = [size for _, size in binders]
-        self._body = body
         self._reductions = [
             (op, tuple(columns.index(column) for column in read))
             for _, op, read in reductions
         ]
 
-    def forward(self, *x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Each reduction of its columns over the assignments, a column per reduction."""
-        y = self._body(*x).permute(0, 1, *self._order)
+        y = x.permute(0, 1, *self._order)
         for k in self._missing:
             y = y.unsqueeze(2 + k)
         y = y.expand(*y.shape[:2], *self._sizes).flatten(2)
@@ -107,13 +101,6 @@ class AggregationModule(DeepLogModule):
             [op(*(y[:, i, :, None] for i in read)) for op, read in self._reductions],
             dim=1,
         )
-
-    def to_graph(self, graph=None):
-        """Render the aggregation as a graph node connected to its body."""
-        graph, node, _ = super().to_graph(graph)
-        graph, inner, _ = self._body.to_graph(graph)
-        graph.add_edge(node, inner, label=str(self._body.get_input_shape()))
-        return graph, node, node
 
 
 class AggregationOpModule(DeepLogModule):

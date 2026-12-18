@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from ...symbol import with_structure
-from ..backends import routed_operators
+from ...algebraic import DeMorganAlgebra
 from ..backends import select_backend
+from ..circuit import labelled_by
 from ..split import find_cuts
 from ..split import lower_across_cuts
 from .generic import lower_generic
@@ -37,21 +38,25 @@ def to_module(
     Returns:
         A DeepLogModule wrapping the circuit as a torch module.
     """
-    # Every root output is a value of the circuit's algebra, so it is labelled
-    # here — once, for both backends, which each read their output names only
-    # from ``roots.values()``.
+    # Every root output is a value of the circuit's algebra: a name without a
+    # label is labelled here, once, for both backends, which each read their
+    # output names only from ``roots.values()``.
     roots = {
-        node_id: with_structure(name, circuit.structure.name)
-        for node_id, name in roots.items()
+        node_id: labelled_by(name, circuit.structure) for node_id, name in roots.items()
     }
     backend = select_backend(circuit)
 
-    # An operator this backend has no node for does not change the backend: the
-    # graph is cut there, the operator is applied to the lowered operands, and
-    # the circuit above the cut is lowered here like any other.
-    cuts = find_cuts(
-        circuit, list(roots), routed_operators(circuit.structure, backend), frontier
-    )
+    # Klay negates only literals. In a De Morgan algebra, De Morgan's laws take
+    # a negation there, so nothing has to be cut for it.
+    structure = circuit.structure
+    if backend == "klay" and isinstance(structure, DeMorganAlgebra):
+        circuit, roots = _negation_normal_form(
+            circuit, structure, roots, frontier or {}
+        )
+    # An operator node this backend does not route does not change the backend:
+    # the graph is cut there, the operator is applied to the lowered operands,
+    # and the circuit above the cut is lowered here like any other.
+    cuts = find_cuts(circuit, list(roots), backend, frontier)
     if cuts:
         return lower_across_cuts(circuit, roots, cuts, frontier=frontier)
 
@@ -60,3 +65,80 @@ def to_module(
 
         return lower_klay(circuit, roots, frontier)
     return lower_generic(circuit, roots, frontier)
+
+
+def _negation_normal_form(
+    circuit: Circuit,
+    structure: DeMorganAlgebra,
+    roots: dict[int, Symbol],
+    frontier: Mapping[int, Symbol],
+) -> tuple[Circuit, dict[int, Symbol]]:
+    """``roots`` rewritten so that a negation applies only to an atom, and their circuit.
+
+    An atom is anything but a product, a sum or a negation: a leaf, a constant,
+    a ``frontier`` node, or an operator De Morgan's laws do not cross, such as an
+    implication, which a negation stays above. A negated identity is the other
+    identity. ``structure`` is the circuit's, a De Morgan algebra, so De
+    Morgan's laws move a negation below a product or a sum. A subgraph
+    already in this form is its own rewrite. Where a node must be built, the
+    rewrite is built in a copy of ``circuit`` with the same node ids, and
+    ``circuit`` is left as it was.
+    """
+    product, sum_, negation = structure.product, structure.sum, structure.negation
+    dual = {product: sum_, sum_: product}
+    connectives = {product, sum_, negation}
+    identities = {circuit.one_node: structure.zero, circuit.zero_node: structure.one}
+    target = circuit
+
+    def writable() -> Circuit:
+        nonlocal target
+        if target is circuit:
+            target = copy.deepcopy(circuit, {id(structure): structure})
+        return target
+
+    def atom(node: int) -> bool:
+        return node in frontier or circuit.operation(node)[0] not in connectives
+
+    built: dict[tuple[int, bool], int] = {}
+    stack = [(root, True, False) for root in roots]
+    while stack:
+        node, positive, ready = stack.pop()
+        if (node, positive) in built:
+            continue
+        operation, below = circuit.operation(node)
+        if atom(node):
+            if positive:
+                built[(node, positive)] = node
+            elif node in identities:
+                built[(node, positive)] = writable().get_leaf_node(identities[node])
+            else:
+                built[(node, positive)] = writable().get_operator(negation)(node)
+            continue
+        if (
+            operation == negation
+            and positive
+            and atom(below[0])
+            and below[0] not in identities
+        ):
+            built[(node, positive)] = node
+            continue
+        polarity = not positive if operation == negation else positive
+        if not ready:
+            stack.append((node, positive, True))
+            stack.extend((operand, polarity, False) for operand in below)
+            continue
+        rewritten = [built[(operand, polarity)] for operand in below]
+        if operation == negation:
+            built[(node, positive)] = rewritten[0]
+        elif positive and rewritten == list(below):
+            built[(node, positive)] = node
+        else:
+            connective = operation if positive else dual[operation]
+            built[(node, positive)] = writable().get_operator(connective)(*rewritten)
+    normal: dict[int, Symbol] = {}
+    for root, name in roots.items():
+        node = built[(root, True)]
+        if node in normal:
+            node = writable().get_operator(product)(node)
+        normal[node] = name
+    return target, normal

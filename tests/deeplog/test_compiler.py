@@ -15,6 +15,7 @@ import pytest
 import torch
 
 from deeplog import PROBABILITY
+from deeplog import PRODUCT
 from deeplog import REAL
 from deeplog import Aggregation
 from deeplog import AggregationOp
@@ -23,6 +24,7 @@ from deeplog import AlgebraicStructure
 from deeplog import Atom
 from deeplog import BinaryOp
 from deeplog import Compiler
+from deeplog import DeepLogModule
 from deeplog import EqualityPredicate
 from deeplog import NetworkPredicate
 from deeplog import Predicate
@@ -170,7 +172,7 @@ def test_a_lump_leaf_reads_the_equality_feeding_it_whichever_its_spelling():
     compiler = Compiler(variables={("X",): Domain.of(["a", "b"])})
 
     module = reshape(
-        compiler.compile(CircuitNode(circuit, root)),
+        compiler.compile(CircuitNode(circuit, root, "boolean")),
         input=(SymTensor([("X",)]), SymTensor(["q _ boolean"])),
     )
 
@@ -446,8 +448,8 @@ def test_leaves_reach_their_atom_builder_in_one_call_across_lumps():
     multiplying it by ``digit(i2, 0)`` are two lumps of the probability circuit,
     one reading the other. Their leaves still reach the builder together, while
     the two lumps compile into separate cores: one core cannot read its own
-    output. With images 0 and 2 the product is 0.9 * 0.05. The type check
-    builds the predicate once before, to read its sorts.
+    output. With images 0 and 2 the product is 0.9 * 0.05. The module the
+    type check built to read the sorts is that one call's.
     """
     calls = []
     network = partial(
@@ -469,10 +471,37 @@ def test_leaves_reach_their_atom_builder_in_one_call_across_lumps():
     module = reshape(compiler.compile(formula), input=SymTensor([("i1",), ("i2",)]))
 
     leaves = [_digit(image, ("0",)).atom for image in ("i1", "i2")]
-    assert calls == [sorted(map(str, leaves))] * 2
+    assert calls == [sorted(map(str, leaves))]
     torch.testing.assert_close(
         module(torch.tensor([[0.0, 2.0]])), torch.tensor([[0.9 * 0.05]])
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("p(a)_probability times p(b)_probability", 0.25),
+        ("sum(X): p(X)_probability", 1.0),
+    ],
+)
+def test_a_predicate_is_built_once_per_compile(text, value):
+    """The module built to read a predicate's sorts is the one the formula runs (glab #168)."""
+    built = []
+
+    class Half(Predicate):
+        def __init__(self, atoms):
+            built.append(list(atoms))
+            super().__init__(atoms, (Domain.of(["a", "b"]),))
+
+        def forward_predicate(self, x):
+            return torch.full(x.shape, 0.5)
+
+    compiler = Compiler(atom_builders={("p", 1, "probability"): Half})
+
+    module = compiler.compile(parse_formula(text))
+
+    assert len(built) == 1
+    torch.testing.assert_close(module(), torch.tensor([[value]]))
 
 
 def test_an_operand_read_twice_runs_once():
@@ -719,6 +748,42 @@ def test_custom_algebraic_structure():
     )
 
 
+def test_an_algebra_compiles_under_a_label_of_the_compiler_s_own():
+    """``fuzzy`` labels product, whose own name is ``product`` (glab #175)."""
+    module = Compiler(structures={"fuzzy": PRODUCT}).compile(
+        parse_formula("a_fuzzy and b_fuzzy")
+    )
+
+    assert list(get_all_symbols(module.get_input_shape())) == [
+        ("_", ("a",), ("fuzzy",)),
+        ("_", ("b",), ("fuzzy",)),
+    ]
+    assert sole_structure(module.get_output_shape()) == "fuzzy"
+    torch.testing.assert_close(
+        module(torch.tensor([[0.5, 0.4]])), torch.tensor([[0.2]])
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "(a_boolean and b_boolean)_L",
+        "sum(X): (=(X,true)_boolean)_L",
+        "sum(X): ((=(X,true)_boolean)_L times q_L)",
+    ],
+)
+def test_a_formula_in_a_labelled_algebra_computes_what_it_does_under_its_name(text):
+    """Casts into the label and aggregations in it, ``mine`` labelling probability."""
+    named = Compiler().compile(parse_formula(text.replace("_L", "_probability")))
+    labelled = Compiler(structures={"mine": PROBABILITY}).compile(
+        parse_formula(text.replace("_L", "_mine"))
+    )
+    inputs = [torch.rand(3, len(list(shape))) for shape in named.get_input_shape()]
+
+    assert sole_structure(labelled.get_output_shape()) == "mine"
+    torch.testing.assert_close(labelled(*inputs), named(*inputs))
+
+
 def test_aggregation_defaults_to_boolean_domain():
     summed = Aggregation(
         "sum", (BURGLARY,), (), Transformation("real", Atom(BURGLARY_BOOL))
@@ -770,6 +835,31 @@ def test_cast_defers_to_a_symbolic_transform_leaf():
     assert cast_x.children == (Transformation("probability", source),)
     (feeder,) = cast_x.children
     assert feeder.child.children == (Atom(leaf_x),)
+
+
+def test_casts_of_lumps_of_two_circuits_are_two_leaves():
+    """Lumps of two circuits of one algebra may share a node id; their casts don't.
+
+    No name tells two circuits apart, so the factory numbers those it casts from.
+    """
+    a, b = (CircuitFactory().create_atom((name,), "boolean") for name in "ab")
+    assert a.node == b.node
+    factory = CircuitFactory()
+    product = factory.create_binary_node(
+        "times",
+        factory.create_transformation("probability", a),
+        factory.create_transformation("probability", b),
+    )
+
+    module = reshape(
+        Compiler().compile(product),
+        input=SymTensor([with_structure((name,), "boolean") for name in "ab"]),
+    )
+
+    torch.testing.assert_close(
+        module(torch.tensor([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])),
+        torch.tensor([[0.0], [0.0], [1.0]]),
+    )
 
 
 def test_a_predicate_under_two_casts_is_built_once():
@@ -1504,6 +1594,53 @@ def _probabilities(*atoms: str) -> set:
     return set(get_all_symbols(SymTensor([f"{atom} _ probability" for atom in atoms])))
 
 
+def test_nested_sums_compile_to_one_module_that_does_not_recurse():
+    """A thousand sums nested in each other, each over a variable of its own."""
+
+    def true(variable):
+        test = Atom(with_structure(("=", variable, ("true",)), "boolean"))
+        return Transformation("probability", test)
+
+    node = true(("X0",))
+    for i in range(1000):
+        variable = (f"X{i}",)
+        node = Aggregation(
+            "sum",
+            (variable,),
+            (),
+            BinaryOp("times", node, true(variable)) if i else node,
+        )
+
+    assert Compiler().compile(node)().item() == 1.0
+
+
+def test_a_subformula_reading_no_binder_of_a_sum_is_computed_outside_it():
+    """``q(Y)`` runs once for each of the 20 values of ``Y``, not of ``X`` and ``Y``."""
+    rows = {}
+    values = Domain.of([f"v{i}" for i in range(20)])
+
+    def counting(name):
+        class Counted(Predicate):
+            def __init__(self, atoms):
+                super().__init__(atoms, (values,))
+
+            def forward_predicate(self, x):
+                rows[name] = rows.get(name, 0) + x.numel()
+                return torch.full(x.shape, 0.05)
+
+        return Counted
+
+    compiler = Compiler(
+        atom_builders={(name, 1, "real"): counting(name) for name in ("p", "q")}
+    )
+    module = compiler.compile(
+        parse_formula("sum(X): sum(Y): (p(X)_real times q(Y)_real)")
+    )
+
+    torch.testing.assert_close(module(), torch.tensor([[1.0]]))
+    assert rows == {"p": 20, "q": 20}
+
+
 def test_an_atom_free_in_one_aggregation_is_not_read_at_another_s_binder():
     """``r(X)`` is free in the first sum and bound by the second."""
     free = parse_formula("sum(Y): (s(Y)_probability times r(X)_probability)")
@@ -1605,7 +1742,7 @@ def test_aggregations_over_one_formula_in_two_algebras_name_two_columns():
 
 
 def test_an_aggregation_is_named_after_operands_its_builder_never_lowered():
-    """A builder that lowers nothing still gets a column named for what it computes."""
+    """Naming builds nothing: the ``exists`` no builder lowered is numbered first."""
 
     def one(nodes, lowering):
         module = WrappedModule(
@@ -1621,8 +1758,54 @@ def test_an_aggregation_is_named_after_operands_its_builder_never_lowered():
     module = Lowering(compiler).lower(Aggregation("forall", (), (), inner))
 
     torch.testing.assert_close(module(), torch.tensor([[1.0]]))
-    (column,) = get_all_symbols(module.get_output_shape())
-    assert without_structure(column)[2][0] == "exists"
+    assert module.get_output_shape() == SymTensor([with_structure(("@c1",), "boolean")])
+
+
+def _columns_inside(module: torch.nn.Module) -> set:
+    """Every column a module inside ``module`` reads or computes."""
+    return {
+        symbol
+        for inner in module.modules()
+        if isinstance(inner, DeepLogModule)
+        for shape in (inner.get_input_shape(), inner.get_output_shape())
+        for symbol in get_all_symbols(shape)
+    }
+
+
+def _depth(symbol) -> int:
+    """How deeply ``symbol``'s arguments nest."""
+    return 1 + max((_depth(argument) for argument in symbol[1:]), default=0)
+
+
+def test_a_formula_compiles_to_the_same_names_every_time():
+    """Columns and circuits are numbered per compile, not per process (glab #158)."""
+    compiler = Compiler(variables={("X",): Domain.of(["a", "b"])})
+    text = "sum(X): ((p(X)_boolean or q(X)_boolean)_probability times r(X)_probability)"
+
+    first, second = (
+        _columns_inside(compiler.compile(parse_formula(text))) for _ in range(2)
+    )
+
+    assert first == second
+
+
+def test_an_internal_name_nests_no_deeper_as_the_formula_grows():
+    """A product of eight nested sums names its columns as a product of two does.
+
+    A column is named by a number over its variables, not by what it computes
+    (glab #158).
+    """
+    compiler = Compiler(
+        variables={("X",): Domain.of(["a", "b"]), ("Y",): Domain.of(["a", "b"])}
+    )
+
+    def deepest(k: int) -> int:
+        text = " times ".join(
+            f"(sum(X): sum(Y): (p{i}(X)_real times q{i}(Y)_real))" for i in range(k)
+        )
+        return max(map(_depth, _columns_inside(compiler.compile(parse_formula(text)))))
+
+    assert deepest(8) == deepest(2)
 
 
 def test_naming_an_operand_its_builder_never_lowered_builds_nothing():
@@ -2065,6 +2248,42 @@ def test_an_aggregation_of_operands_under_an_aggregation_is_read_at_each_assignm
     module = reshape(module, input=SymTensor([*names, with_structure(("v",), "real")]))
     torch.testing.assert_close(
         module(torch.tensor([[1.0, 2.0, 3.0, 10.0]])), torch.tensor([[36.0]])
+    )
+
+
+def test_an_aggregation_of_operands_may_read_another():
+    """``sum[sum[a, b], c]`` is ``a + b + c``."""
+    module = reshape(
+        parse_formula_to_module(
+            "sum[sum[a_probability, b_probability], c_probability]"
+        ),
+        input=SymTensor(["a _ probability", "b _ probability", "c _ probability"]),
+    )
+
+    torch.testing.assert_close(
+        module(torch.tensor([[0.1, 0.2, 0.3]])), torch.tensor([[0.6]])
+    )
+
+
+def test_an_aggregation_may_read_another_over_the_same_binder():
+    """With ``s = sum(X): w(X)``, ``(sum(X): v(X) * s) + s`` is ``60 * 6 + 6``."""
+    compiler = Compiler(variables={("X",): Domain.of_tensor(torch.arange(3))})
+    names = [
+        with_structure((name, (str(value),)), "real")
+        for name in ("v", "w")
+        for value in range(3)
+    ]
+
+    module = compiler.compile(
+        parse_formula(
+            "(sum(X): (v(X)_real times (sum(X): w(X)_real))) plus (sum(X): w(X)_real)"
+        )
+    )
+
+    module = reshape(module, input=SymTensor(names))
+    torch.testing.assert_close(
+        module(torch.tensor([[10.0, 20.0, 30.0, 1.0, 2.0, 3.0]])),
+        torch.tensor([[366.0]]),
     )
 
 

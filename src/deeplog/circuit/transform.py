@@ -16,6 +16,7 @@ from ..symbol import Symbol
 from ..symbol import is_structure_wrapped
 from ..symbol import unwrap_structure
 from .circuit import Circuit
+from .circuit import labelled_by
 from .fold import fold_circuit
 
 
@@ -159,7 +160,8 @@ class CircuitAlgebra(DeepLogFormulaFactory[int]):
     An atom is a leaf or a constant: a named constant crosses by *role*, so the
     target spells its own; a numeric constant crosses by value, unmapped, since
     it is not one of the source's names; anything else is a leaf and goes
-    through ``leaf_mapping``, which sees the leaf's *bare* identity.
+    through ``leaf_mapping``, which sees the leaf's *bare* identity and may
+    label what it returns.
     """
 
     def __init__(
@@ -304,8 +306,8 @@ class _SmoothingAlgebra(CircuitAlgebra):
     """Builds a smooth copy of a circuit in ``target``, node by node.
 
     It records the variables each node it builds mentions, each variable named
-    by the tuple of its outcomes' bare leaves. The circuit's own structure is the
-    target's, so operators and atoms cross unrenamed.
+    by the tuple of its outcomes' labelled leaves. The circuit's own structure is
+    the target's, so operators and atoms cross unrenamed.
     """
 
     def __init__(
@@ -317,17 +319,17 @@ class _SmoothingAlgebra(CircuitAlgebra):
         self._order: dict[tuple[Symbol, ...], int] = {}
         self._variable: dict[Symbol, tuple[Symbol, ...]] = {}
         for outcomes in variables:
-            bare = tuple(_bare(outcome) for outcome in outcomes)
-            self._order[bare] = len(self._order)
-            for outcome in bare:
-                self._variable[outcome] = bare
+            named = tuple(labelled_by(outcome, structure) for outcome in outcomes)
+            self._order[named] = len(self._order)
+            for outcome in named:
+                self._variable[outcome] = named
         self._mentions: dict[int, frozenset[tuple[Symbol, ...]]] = {}
         self._totals: dict[tuple[Symbol, ...], int] = {}
 
     def create_atom(self, atom: Symbol) -> int:
         """The leaf or constant ``atom`` names."""
         node = self._target.get_leaf_node(atom)
-        leaf = self._target.get_leaf_name(node)
+        leaf = self._leaf(node)
         self._mentions[node] = (
             frozenset() if leaf is None else frozenset((self._of(leaf),))
         )
@@ -337,7 +339,7 @@ class _SmoothingAlgebra(CircuitAlgebra):
         """The complement of a leaf, as the sum of its variable's other outcomes."""
         if operator != self._structure.negation:
             raise ValueError(f"A smoothed circuit has no unary '{operator}'.")
-        leaf = self._target.get_leaf_name(operand)
+        leaf = self._leaf(operand)
         if leaf is None:
             raise ValueError("Smoothing needs a circuit that complements leaves only.")
         variable = self._of(leaf)
@@ -382,6 +384,12 @@ class _SmoothingAlgebra(CircuitAlgebra):
             self._mentions[total] = frozenset((variable,))
         return self._totals[variable]
 
+    def _leaf(self, node: int) -> Symbol | None:
+        """The labelled name of ``node``, or ``None`` if it is no leaf."""
+        if self._target.get_leaf_name(node) is None:
+            return None
+        return self._target.get_symbol_name(node)
+
     def _of(self, leaf: Symbol) -> tuple[Symbol, ...]:
         """The variable ``leaf`` is an outcome of: its own, if it is in none."""
         return self._variable.get(leaf, (leaf,))
@@ -392,8 +400,3 @@ class _SmoothingAlgebra(CircuitAlgebra):
 
     def _operator(self, operator: str) -> Callable[..., int]:
         return self._target.get_operator(operator)
-
-
-def _bare(symbol: Symbol) -> Symbol:
-    """``symbol`` without its structure tag."""
-    return unwrap_structure(symbol) if is_structure_wrapped(symbol) else symbol

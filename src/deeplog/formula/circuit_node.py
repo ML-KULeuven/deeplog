@@ -20,34 +20,15 @@ from ..circuit.transform import transform_circuit
 from ..module.columnwise import ColumnwiseModule
 from ..module.deeplog_module import DeepLogModule
 from ..symbol import Symbol
-from ..symbol import free_variables
+from ..symbol import structure_of
 from ..symbol import with_structure
 from .ast import CircuitNode
-
-
-def lump_name(node: CircuitNode) -> Symbol:
-    """The name a lump's value is compiled under: its node id in its circuit, over its variables.
-
-    Its arguments are the variables free in its leaves, which its value varies
-    with.
-
-    Labelled with the circuit's algebra, as
-    :func:`~deeplog.circuit.lower.dispatch.to_module` labels every root it
-    compiles.
-    """
-    variables = dict.fromkeys(
-        variable for leaf, _ in node.boundary for variable in free_variables(leaf)
-    )
-    return with_structure(
-        (f"{node.circuit.name}_n{node.node}", *variables), node.structure
-    )
 
 
 def cast_name(structure: str, source: Symbol) -> Symbol:
     """The name of the value named ``source``, cast into ``structure``.
 
-    Construction names a cast's leaf with it and lowering names the cast's
-    column with it, so the column feeds the leaf.
+    Its free variables are ``source``'s.
     """
     return with_structure(("transform", (structure,), source), structure)
 
@@ -71,10 +52,14 @@ def _single_circuit(nodes: tuple[CircuitNode, ...]) -> Circuit:
 def transform_nodes(
     *nodes: CircuitNode,
     target_structure: str | AlgebraicStructure,
+    label: str,
     operator_mapping: dict[str, str] | None = None,
     leaf_mapping: Callable[[Symbol], Symbol] | None = None,
 ) -> tuple[CircuitNode, ...]:
-    """Transform one or more co-resident ``CircuitNode`` roots."""
+    """Transform one or more co-resident ``CircuitNode`` roots into the algebra labelled ``label``.
+
+    ``target_structure`` is that algebra, or its registered name.
+    """
     circuit = _single_circuit(nodes)
     new_circuit, node_map = transform_circuit(
         circuit,
@@ -83,7 +68,7 @@ def transform_nodes(
         operator_mapping=operator_mapping,
         leaf_mapping=leaf_mapping,
     )
-    return tuple(CircuitNode(new_circuit, node_map[n.node]) for n in nodes)
+    return tuple(CircuitNode(new_circuit, node_map[n.node], label) for n in nodes)
 
 
 def to_module(
@@ -101,7 +86,8 @@ def to_module(
 
     Two roots may be the same node: knowledge compilation is canonical, so
     equivalent formulas compile to one. Each name still gets its own output
-    column, selected from the node that was compiled.
+    column, selected from the node that was compiled. A name without a label is
+    labelled with its root's.
     """
     if len(nodes) == 1 and isinstance(nodes[0], Mapping):
         if names is not None:
@@ -117,6 +103,10 @@ def to_module(
         names = tuple((f"{circuit.name}_{i}",) for i in range(len(node_roots)))
     elif len(names) != len(node_roots):
         raise ValueError(f"Expected {len(node_roots)} names, got {len(names)}")
+    names = tuple(
+        name if structure_of(name) is not None else with_structure(name, n.structure)
+        for n, name in zip(node_roots, names, strict=True)
+    )
 
     roots: dict[int, Symbol] = {}
     for n, name in zip(node_roots, names, strict=True):
@@ -125,15 +115,6 @@ def to_module(
     if len(roots) == len(node_roots):
         return module
 
-    # A node named more than once is compiled once and read twice. Both columns
-    # carry the compiled algebra's label, the way ``to_module`` labels the roots
-    # it did compile.
-    structure = circuit.structure.name
-    compiled = tuple(with_structure(roots[n.node], structure) for n in node_roots)
-    return ColumnwiseModule(
-        _columns,
-        module,
-        compiled,
-        names=tuple(with_structure(name, structure) for name in names),
-        name="roots",
-    )
+    # A node named more than once is compiled once and read twice.
+    compiled = tuple(roots[n.node] for n in node_roots)
+    return ColumnwiseModule(_columns, module, compiled, names=names, name="roots")

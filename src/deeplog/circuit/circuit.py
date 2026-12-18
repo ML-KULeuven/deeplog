@@ -11,6 +11,7 @@ from ..algebraic import get_algebraic_structure
 from ..module.deeplog_module import DeepLogModule
 from ..symbol import Symbol
 from ..symbol import is_structure_wrapped
+from ..symbol import unwrap_structure
 from ..symbol import with_structure
 from .graph import Graph
 from .graph import Node
@@ -23,8 +24,6 @@ class Circuit:
     circuit as written — in the semiring Klay implements for its structure, or
     node by node through the structure's own ``operator_fns``.
     """
-
-    _counters: dict[str, int] = {}
 
     def __init__(
         self,
@@ -43,24 +42,19 @@ class Circuit:
         else:
             self._structure = structure
 
-        name = self._structure.name
-        count = Circuit._counters.get(name, 0)
-        Circuit._counters[name] = count + 1
-        self.name = f"circuit_{name}_{count}"
+        #: ``circuit_<algebra>``, in the names of the modules lowered from the
+        #: circuit and of the values they compute. Circuits of one algebra share it.
+        self.name = f"circuit_{self._structure.name}"
 
         # Add "leaf" and constant node types to the graph
         node_types = set(self._structure.operators) | {"leaf", "constant"}
         self._graph = Graph(node_types)
 
-        # Leaves are stored *bare*: the structure tag is redundant with the
-        # circuit's own structure, so it is dropped on entry (:meth:`get_leaf_node`)
-        # and re-appended on the way out (:meth:`_tagged_leaf_name`). ``_leafs``
-        # maps the bare identity to its node id; ``_leaf_names`` is the inverse.
+        # Each leaf by its labelled name (:meth:`get_leaf_node`), and the inverse.
         self._leafs: dict[Symbol, int] = {}
         self._leaf_names: dict[int, Symbol] = {}
-        # Constants mirror the leaves: ``_constant_nodes`` maps the bare symbol
-        # to its node id, ``_constant_names`` is the inverse, and
-        # ``_constant_values`` holds the value the structure resolved it to.
+        # Each constant by its bare symbol, one node per constant; the labelled
+        # name it was first given; and the value the structure resolved it to.
         self._constant_nodes: dict[Symbol, int] = {}
         self._constant_names: dict[int, Symbol] = {}
         self._constant_values: dict[int, float] = {}
@@ -75,47 +69,24 @@ class Circuit:
 
     @property
     def leaf_nodes(self) -> dict[Symbol, int]:
-        """Mapping of leaf symbols to node IDs, keyed by their tagged name.
-
-        Leaves are stored bare; the keys here carry the circuit's structure tag
-        re-appended (:meth:`_tagged_leaf_name`), so a predicate leaf appears under
-        its wrapped name — the spelling the module boundary matches on.
-        """
-        return {
-            with_structure(bare, self._structure.name): nid
-            for nid, bare in self._leaf_names.items()
-        }
-
-    def _tagged_leaf_name(self, node_id: int) -> Symbol | None:
-        """The structure-tagged display name of a leaf node, or ``None``.
-
-        Leaves are stored bare because the tag is redundant with the circuit's
-        own structure (:meth:`get_leaf_node`). This re-appends it, so boundary
-        views and the module input shape carry the same wrapped spelling their
-        producers (predicate modules, formula atoms) use.
-        """
-        bare = self._leaf_names.get(node_id)
-        return with_structure(bare, self._structure.name) if bare is not None else None
+        """Mapping of leaf symbols to node IDs, keyed by their labelled name."""
+        return dict(self._leafs)
 
     def get_leaf_name(self, node_id: int) -> Symbol | None:
-        """Return the *bare* canonical leaf symbol for a node ID, or None.
+        """Return the leaf symbol of a node ID without its label, or None.
 
-        This is the leaf's identity with its redundant structure tag stripped.
-        For the structure-tagged boundary spelling use :meth:`get_symbol_name`
-        or :attr:`leaf_nodes`.
+        For the labelled name use :meth:`get_symbol_name` or :attr:`leaf_nodes`.
         """
-        return self._leaf_names.get(node_id)
+        name = self._leaf_names.get(node_id)
+        return None if name is None else unwrap_structure(name)
 
     def get_symbol_name(self, node_id: int) -> Symbol | None:
-        """Return the formula symbol represented by a leaf or constant node.
+        """Return the labelled symbol of a leaf or constant node, or None.
 
-        Both are stored bare and returned with the circuit's tag re-appended,
-        so formula-level views expose leaves and constants uniformly as atoms.
+        Formula-level views read leaves and constants alike as atoms.
         """
-        bare = self._leaf_names.get(node_id)
-        if bare is None:
-            bare = self._constant_names.get(node_id)
-        return with_structure(bare, self._structure.name) if bare is not None else None
+        name = self._leaf_names.get(node_id)
+        return self._constant_names.get(node_id) if name is None else name
 
     def _reachable_leaves(
         self, roots: list[int], frontier: Mapping[int, Symbol] | None = None
@@ -125,8 +96,8 @@ class Circuit:
         Circuits are shared (one per structure), so the leaves under a given
         set of roots are typically a strict subset of all leaves ever created.
         Preserves leaf insertion order, keeping the result deterministic. Keyed
-        by the structure-tagged name, as the compilers need for input-slot
-        indexing; for plain leaf *symbols* use :meth:`reachable_leaf_names`.
+        by the labelled name, as the compilers need for input-slot indexing; for
+        plain leaf *symbols* use :meth:`reachable_leaf_names`.
 
         With a ``frontier``, the traversal stops at those nodes and they become
         slots themselves, under the symbols given, after the real leaves in
@@ -134,9 +105,7 @@ class Circuit:
         """
         reachable = set(self._iter_topological(roots, frontier))
         slots = {
-            with_structure(bare, self._structure.name): nid
-            for nid, bare in self._leaf_names.items()
-            if nid in reachable
+            name: nid for nid, name in self._leaf_names.items() if nid in reachable
         }
         if frontier:
             slots.update(
@@ -154,14 +123,14 @@ class Circuit:
         and the identities alongside them, since a constant is one kind of node.
         A backend with a primitive for an identity (:attr:`zero_node`,
         :attr:`one_node`) drops it from this set and binds it instead. Keyed by
-        the structure-tagged name, as :meth:`_reachable_leaves` is; the value each
+        the labelled name, as :meth:`_reachable_leaves` is; the value each
         stands for is in :attr:`constant_values`. Topological order, so slot
         assignment is deterministic.
         """
         return {
-            with_structure(bare, self._structure.name): node_id
+            name: node_id
             for node_id in self._iter_topological(roots, frontier)
-            if (bare := self._constant_names.get(node_id)) is not None
+            if (name := self._constant_names.get(node_id)) is not None
         }
 
     def _reachable_named(
@@ -180,7 +149,7 @@ class Circuit:
         The leaves-only boundary view as plain symbols. Contrast
         :meth:`reachable_symbol_names`, which also yields constants.
         """
-        return self._reachable_named(roots, self._tagged_leaf_name)
+        return self._reachable_named(roots, self._leaf_names.get)
 
     def reachable_symbol_names(self, roots: list[int]) -> list[Symbol]:
         """Leaf and constant symbols reachable from ``roots``, in topological order.
@@ -195,15 +164,15 @@ class Circuit:
     def get_leaf_node(self, name: Symbol) -> int:
         """Return a node ID for the given symbol, creating it if needed.
 
-        A structure-wrapped ``name`` (``("_", inner, (structure,))``) must carry
-        this circuit's own structure, or :class:`ValueError` is raised. The tag
-        is then stripped and the bare inner symbol stored as the canonical leaf
-        identity, so both spellings of an atom resolve to one shared node.
-        Boundary views re-append the tag (:meth:`_tagged_leaf_name`), so the
-        module input shape still matches its predicate modules.
+        A symbol keeps the label it carries, ``("_", inner, (label,))``: a
+        compiler may give the circuit's structure any label. A bare symbol is
+        labelled with the structure's own name, so ``a`` and ``a`` labelled that
+        way are one leaf. The labelled name is the leaf's identity and the name of
+        its input. A symbol the structure resolves to a constant is that
+        constant's node, one per constant, named as it was first given.
         """
-        self._validate_structure_tag(name)
-        bare: Symbol = name[1] if is_structure_wrapped(name) else name  # pyright: ignore[reportAssignmentType]
+        labelled = labelled_by(name, self._structure)
+        bare = unwrap_structure(labelled)
 
         # A constant of the structure -- an identity or an arbitrary value; the
         # structure resolves both, and the node holds the value it resolved to.
@@ -212,26 +181,15 @@ class Circuit:
             if bare not in self._constant_nodes:
                 node_id = self._graph.add_node("constant", ())
                 self._constant_nodes[bare] = node_id
-                self._constant_names[node_id] = bare
+                self._constant_names[node_id] = labelled
                 self._constant_values[node_id] = value
             return self._constant_nodes[bare]
 
-        if bare not in self._leafs:
+        if labelled not in self._leafs:
             node_id = self._graph.add_leaf()
-            self._leafs[bare] = node_id
-            self._leaf_names[node_id] = bare
-        return self._leafs[bare]
-
-    def _validate_structure_tag(self, name: Symbol) -> None:
-        """Raise if ``name`` carries a structure tag that disagrees with the circuit."""
-        if not is_structure_wrapped(name):
-            return
-        tag = name[2][0]
-        if tag != self._structure.name:
-            raise ValueError(
-                f"Leaf symbol structure {tag!r} does not match circuit "
-                f"structure {self._structure.name!r}: {name}"
-            )
+            self._leafs[labelled] = node_id
+            self._leaf_names[node_id] = labelled
+        return self._leafs[labelled]
 
     def get_operator(self, operator: str) -> Callable[..., int]:
         """Return a callable that applies the requested operator.
@@ -321,3 +279,8 @@ class Circuit:
         from .lower.dispatch import to_module
 
         return to_module(self, roots)
+
+
+def labelled_by(name: Symbol, structure: AlgebraicStructure) -> Symbol:
+    """``name``, labelled with ``structure``'s name if it carries no label."""
+    return name if is_structure_wrapped(name) else with_structure(name, structure.name)

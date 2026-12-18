@@ -1,12 +1,15 @@
 #  Copyright (c) 2024-2026. KU Leuven
 """Tests for the Circuit class."""
 
+import math
+
 import pytest
 import torch
 
 from deeplog.circuit import Circuit
 from deeplog.circuit import knowledge_compile
 from deeplog.circuit import transform_circuit
+from deeplog.circuit.split import find_cuts
 
 
 class TestCircuitConstruction:
@@ -24,41 +27,52 @@ class TestCircuitConstruction:
         assert node1 == node2
         assert len(circuit.leaf_nodes) == 1
 
-    def test_bare_and_wrapped_spellings_dedup_to_one_node(self):
-        """A leaf's structure tag agrees with the circuit, so it is redundant.
-
-        Bare ``inner`` and wrapped ``("_", inner, (structure,))`` are the same
-        atom and resolve to one shared node, regardless of which is seen first.
-        """
+    def test_a_bare_leaf_is_labelled_with_its_structure_s_name(self):
+        """``inner`` and ``("_", inner, (structure name,))`` are one leaf, whichever comes first."""
         circuit = Circuit("boolean")
         wrapped = circuit.get_leaf_node(("_", ("digit", ("i1",)), ("boolean",)))
         bare = circuit.get_leaf_node(("digit", ("i1",)))
 
         assert wrapped == bare
-        assert len(circuit.leaf_nodes) == 1
-
-    def test_leaf_is_stored_bare_and_re_tagged_on_the_boundary(self):
-        """Leaves are stored bare; the tag is re-appended on the way out.
-
-        ``get_leaf_name`` exposes the bare canonical identity, while the boundary
-        views (``leaf_nodes``, ``_reachable_leaves``) re-append the circuit's own
-        structure tag — so a predicate leaf still matches its module by shape.
-        """
-        circuit = Circuit("boolean")
-        node = circuit.get_leaf_node(("_", ("digit", ("i1",)), ("boolean",)))
-
-        assert circuit.get_leaf_name(node) == ("digit", ("i1",))
         assert list(circuit.leaf_nodes) == [("_", ("digit", ("i1",)), ("boolean",))]
-        assert list(circuit._reachable_leaves([node])) == [
-            ("_", ("digit", ("i1",)), ("boolean",))
+        assert circuit.get_leaf_name(bare) == ("digit", ("i1",))
+
+    def test_a_leaf_keeps_the_label_it_is_given(self):
+        """A compiler may give the circuit's structure any label: ``fuzzy`` for product."""
+        circuit = Circuit("product")
+        fuzzy = circuit.get_leaf_node(("_", ("a",), ("fuzzy",)))
+        named = circuit.get_leaf_node(("a",))
+
+        assert fuzzy != named
+        assert list(circuit.leaf_nodes) == [
+            ("_", ("a",), ("fuzzy",)),
+            ("_", ("a",), ("product",)),
         ]
+        assert list(circuit._reachable_leaves([fuzzy])) == [("_", ("a",), ("fuzzy",))]
+
+    def test_a_lowered_circuit_reads_and_names_its_values_under_their_labels(self):
+        circuit = Circuit("product")
+        a = circuit.get_leaf_node(("_", ("a",), ("fuzzy",)))
+        b = circuit.get_leaf_node(("_", ("b",), ("fuzzy",)))
+        root = circuit.get_operator("and")(a, b)
+
+        module = circuit.to_module({root: ("_", ("out",), ("fuzzy",))})
+
+        assert list(module.get_input_shape()) == [
+            ("_", ("a",), ("fuzzy",)),
+            ("_", ("b",), ("fuzzy",)),
+        ]
+        assert list(module.get_output_shape()) == [("_", ("out",), ("fuzzy",))]
+        torch.testing.assert_close(
+            module(torch.tensor([[0.5, 0.4]])), torch.tensor([[0.2]])
+        )
 
     def test_neutral_elements_not_tracked_as_leaves(self):
         circuit = Circuit("boolean")
         circuit.get_leaf_node(("false",))
         circuit.get_leaf_node(("true",))
         circuit.get_leaf_node(("a",))
-        # The leaf is exposed under its structure-tagged boundary name.
+        # The leaf is exposed under its labelled name.
         assert list(circuit.leaf_nodes.keys()) == [("_", ("a",), ("boolean",))]
 
     def test_operators_create_new_nodes(self):
@@ -229,14 +243,65 @@ class TestCircuitToModule:
 
         assert {node: circuit.operation(node) for node in circuit._graph} == nodes
 
-    def test_a_complement_of_a_sum_in_probability_is_refused(self):
-        """De Morgan does not hold for probability's complement."""
+    @pytest.mark.parametrize(
+        "structure,operator,expected",
+        [
+            ("probability", "plus", 1 - (0.2 + 0.3)),
+            ("probability", "times", 1 - 0.2 * 0.3),
+            ("logprobability", "plus", math.log(1 - (0.2 + 0.3))),
+            ("mpe", "plus", 1 - max(0.2, 0.3)),
+        ],
+    )
+    def test_a_complement_of_a_compound_is_cut_where_de_morgan_does_not_hold(
+        self, structure, operator, expected
+    ):
+        """Klay negates only literals: the operand is lowered, then complemented."""
+        circuit = Circuit(structure)
+        a, b = [circuit.get_leaf_node((x,)) for x in "ab"]
+        negation = circuit.structure.negation
+        result = circuit.get_operator(negation)(circuit.get_operator(operator)(a, b))
+        module = circuit.to_module({result: ("result",)})
+
+        inputs = torch.tensor([[0.2, 0.3]])
+        if structure == "logprobability":
+            inputs = inputs.log()
+        assert module(inputs).item() == pytest.approx(expected)
+
+    def test_a_complement_of_an_identity_is_cut_where_de_morgan_does_not_hold(self):
+        """``negate(1)`` is ``1 - 1``, and ``negate(0)`` is ``1 - 0``."""
+        circuit = Circuit("probability")
+        a = circuit.get_leaf_node(("a",))
+        negate, plus = circuit.get_operator("negate"), circuit.get_operator("plus")
+        one, zero = circuit.get_leaf_node(("1",)), circuit.get_leaf_node(("0",))
+        module = circuit.to_module(
+            {plus(a, negate(one)): ("with_one",), plus(a, negate(zero)): ("with_zero",)}
+        )
+
+        torch.testing.assert_close(
+            module(torch.tensor([[0.2]])), torch.tensor([[0.2, 1.2]])
+        )
+
+    def test_klay_cuts_a_complement_only_where_its_operand_is_no_literal(self):
+        """A complement of a leaf, of a constant or of such a complement is Klay's own."""
         circuit = Circuit("probability")
         a, b = [circuit.get_leaf_node((x,)) for x in "ab"]
-        result = circuit.get_operator("negate")(circuit.get_operator("plus")(a, b))
+        negate, plus = circuit.get_operator("negate"), circuit.get_operator("plus")
+        literals = plus(negate(negate(a)), negate(circuit.get_leaf_node(("0.25",))))
+        compound = negate(plus(a, b))
 
-        with pytest.raises(ValueError, match="can only negate literals"):
-            circuit.to_module({result: ("result",)})
+        assert find_cuts(circuit, [literals], "klay") == set()
+        assert find_cuts(circuit, [compound], "klay") == {compound}
+
+    def test_a_negation_de_morgan_cannot_cross_is_cut_in_godel(self):
+        """Not (a implies b): the negation stays above the implication, and both are cut."""
+        circuit = Circuit("godel")
+        a, b = [circuit.get_leaf_node((x,)) for x in "ab"]
+        implies = circuit.get_operator("implies")(a, b)
+        module = circuit.to_module({circuit.get_operator("not")(implies): ("result",)})
+
+        # a <= b gives 1, else b.
+        assert module(torch.tensor([[0.7, 0.3]])).item() == pytest.approx(1 - 0.3)
+        assert module(torch.tensor([[0.3, 0.7]])).item() == pytest.approx(0.0)
 
     @pytest.mark.parametrize(
         "structure,build,inputs,expected",

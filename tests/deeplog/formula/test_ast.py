@@ -26,6 +26,7 @@ from deeplog import with_structure
 from deeplog.formula.ast import CircuitNode
 from deeplog.formula.ast import fold
 from deeplog.formula.ast import map_children
+from deeplog.formula.ast import subformulas
 from deeplog.formula.circuit_factory import CircuitFactory
 from deeplog.formula.symbolic_factory import SymbolicFormulaFactory
 
@@ -92,6 +93,44 @@ def test_hashing_a_formula_does_not_recurse_into_it():
         node = UnaryOp("negate", node)
 
     assert hash(node) == hash(UnaryOp("negate", node.operand))
+
+
+def test_reading_a_formula_s_structure_does_not_recurse_into_it():
+    node = Atom(with_structure(("a",), "probability"))
+    for _ in range(10_000):
+        node = UnaryOp("negate", node)
+
+    assert node.structure == "probability"
+
+
+def test_subformulas_visits_each_node_once_children_first():
+    """``p times (p plus q)`` is ``p``, ``q``, then the sum, then the product."""
+    p = Atom(with_structure(("p",), "probability"))
+    q = Atom(with_structure(("q",), "probability"))
+    total = BinaryOp("plus", p, q)
+    product = BinaryOp("times", p, total)
+
+    assert list(subformulas([product])) == [p, q, total, product]
+
+
+def test_subformulas_enters_a_lump_through_its_boundary():
+    factory = CircuitFactory()
+    b = ("_", ("=", ("B",), ("true",)), ("boolean",))
+    e = ("_", ("=", ("E",), ("true",)), ("boolean",))
+    lump = factory.create_binary_node(
+        "and", factory.create_atom(b), factory.create_atom(e)
+    )
+
+    assert list(subformulas([lump])) == [Atom(b), Atom(e), lump]
+
+
+def test_subformulas_does_not_enter_a_node_it_is_told_not_to():
+    body = Atom(with_structure(("p", ("X",)), "probability"))
+    total = Aggregation("sum", (("X",),), (), body)
+
+    entered = list(subformulas([total], lambda node: not isinstance(node, Aggregation)))
+
+    assert entered == [total]
 
 
 def test_a_pickled_node_equals_and_hashes_as_the_node():

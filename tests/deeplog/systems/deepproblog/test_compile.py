@@ -335,6 +335,45 @@ def test_a_network_may_have_the_name_of_the_predicate_it_labels():
     )
 
 
+@pytest.mark.parametrize(
+    "aggregation_builders",
+    [{}, {"expectation": enumeration}, {"expectation": sampling(100)}],
+    ids=["counted", "enumerated", "sampled"],
+)
+def test_a_network_labelling_a_disjunction_is_built_once_and_run_once_per_image(
+    aggregation_builders,
+):
+    """The labelling holds ``digit(a, N)`` by its ground atoms, so it reads no ``N``."""
+    built, rows = [], []
+
+    class Network(torch.nn.Module):
+        def forward(self, x):
+            rows.append(x.shape[0])
+            return torch.softmax(x, -1)
+
+    def builder(atoms):
+        built.append(atoms)
+        return NetworkPredicate(atoms, module=Network(), domain=Domain.of(range(10)))
+
+    program = tuple(
+        str_to_rules(
+            "nn(mnist, [X], Y, [0..9]) :: digit(X, Y).\n"
+            "addition(X, Y, Z) :- digit(X, N1), digit(Y, N2), Z is N1 + N2.\n"
+            "?- addition(a, b, 8)."
+        )
+    )
+    result = Solver(SimpleGrounder()).get_query_result(program)
+    compiler = Compiler(
+        atom_builders={("mnist", 2, "probability"): builder},
+        aggregation_builders=aggregation_builders,
+    )
+
+    module = compile_to_module(result, compiler)
+    module(*(torch.randn(1, 1, 10) for _ in module.get_input_shape()))
+
+    assert (len(built), rows) == (1, [2])
+
+
 def test_a_random_atom_whose_predicate_has_a_builder_is_refused():
     """The program's labels are its random atoms' labelling function; a caller's
     builder for the same predicate would be a second one."""
@@ -553,6 +592,79 @@ def test_each_probabilistic_clause_is_an_independent_cause(solve, program, expec
     module = compile_to_module(result, Compiler())
 
     torch.testing.assert_close(module(), torch.tensor([[expected]]))
+
+
+@pytest.mark.parametrize("solve", _SOLVERS)
+@pytest.mark.parametrize(
+    "program, expected",
+    [
+        ("0.5::c. 0.3::a; 0.7::b :- c. ?- a.", 0.15),
+        ("0.5::c. 0.3::a; 0.7::b :- c. 0.1::a. ?- a.", 0.235),
+        ("c. 0.3::a; 0.7::b :- c. q :- a, b. ?- q.", 0.0),
+        ("c(1). c(2). 0.3::a(X); 0.7::b(X) :- c(X). q :- a(1), b(2). ?- q.", 0.21),
+    ],
+    ids=["a branch", "a branch and a fact", "two branches", "two instances"],
+)
+def test_a_disjunction_with_a_body_chooses_a_branch_where_its_body_holds(
+    solve, program, expected
+):
+    """``0.3::a; 0.7::b :- c.`` chooses ``a`` or ``b``, never both, once per instance of ``c``."""
+    result = solve(tuple(str_to_rules(program)))
+
+    module = compile_to_module(result, Compiler())
+
+    torch.testing.assert_close(module(), torch.tensor([[expected]]))
+
+
+@pytest.mark.parametrize("solve", _SOLVERS)
+@pytest.mark.parametrize(
+    "query, expected",
+    [("a(1), b(1)", 0.0), ("a(1), b(2)", 0.21)],
+    ids=["one instance", "two instances"],
+)
+def test_a_disjunction_with_variables_chooses_one_branch_per_instance(
+    solve, query, expected
+):
+    """``0.3::a(X); 0.7::b(X).`` makes ``a(1)`` or ``b(1)`` hold, never both."""
+    program = f"0.3::a(X); 0.7::b(X). q :- {query}. ?- q."
+    result = solve(tuple(str_to_rules(program)))
+
+    module = compile_to_module(result, Compiler())
+
+    torch.testing.assert_close(module(), torch.tensor([[expected]]))
+
+
+@pytest.mark.parametrize("solve", _SOLVERS)
+@pytest.mark.parametrize(
+    "program, expected",
+    [
+        ("b(1). b(2). 0.5::a :- b(X). ?- a.", 0.75),
+        ("b(1,1). b(1,2). 0.5::a(X) :- b(X,Y). ?- a(1).", 0.75),
+        ("c(1). c(2). 0.3::a; 0.7::b :- c(X). ?- a.", 0.51),
+        ("0.4::b(1). 0.4::b(2). 0.5::a :- not(b(X)). ?- a.", 0.18),
+    ],
+    ids=["a rule", "a head with a variable", "a disjunction", "under a negation"],
+)
+def test_a_probabilistic_clause_chooses_once_for_each_grounding(
+    solve, program, expected
+):
+    """``0.5::a :- b(X).`` is a choice for each ``b``, as in ProbLog, which gives these values."""
+    result = solve(tuple(str_to_rules(program)))
+
+    module = compile_to_module(result, Compiler())
+
+    torch.testing.assert_close(module(), torch.tensor([[expected]]))
+
+
+@pytest.mark.parametrize("solve", _SOLVERS)
+def test_a_labeled_rule_is_proved_by_no_clause_of_the_program_but_its_own(solve):
+    """A predicate of the program named ``aux0`` is not the rule's probabilistic fact."""
+    program = "aux0(_). 0.5::x(1). 0.3::a(X) :- x(X). ?- a(1)."
+    result = solve(tuple(str_to_rules(program)))
+
+    module = compile_to_module(result, Compiler())
+
+    torch.testing.assert_close(module(), torch.tensor([[0.15]]))
 
 
 @pytest.mark.parametrize("solve", _SOLVERS)

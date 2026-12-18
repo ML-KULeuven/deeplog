@@ -32,16 +32,14 @@ default_aggregation_builders: Mapping[str, AggregationBuilder] = {
     "expectation": weighted_model_count,
 }
 
-#: The casts between algebras, keyed ``(from, to)``.
+#: The casts between algebras, keyed ``(from, to)``. The cast from boolean
+#: into a semiring needs none: the compiler derives it
+#: (:func:`~deeplog.formula.lowering.transform_cast.build_iverson`).
 default_transformation_builders: Mapping[tuple[str, str], TransformationBuilder] = {
     (source, target): partial(
         build_transform, from_structure=source, to_structure=target
     )
     for source, target in (
-        ("boolean", "probability"),
-        ("boolean", "real"),
-        ("boolean", "logprobability"),
-        ("boolean", "mpe"),
         ("probability", "logprobability"),
         ("logprobability", "probability"),
     )

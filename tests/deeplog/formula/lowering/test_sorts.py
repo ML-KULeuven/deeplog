@@ -57,6 +57,15 @@ def test_a_variable_ranges_over_the_domain_of_the_arguments_it_is():
     torch.testing.assert_close(module(), torch.tensor([[0.8]]))
 
 
+def test_every_atom_built_together_gives_its_variables_their_domains():
+    """``w(X)`` and ``w(Y)`` are built in one call, and each reads its variable over ``a, b, c``."""
+    formula = parse_formula("sum(X): sum(Y): w(X)_probability times w(Y)_probability")
+
+    module = Compiler(atom_builders=_BUILDERS).compile(formula)
+
+    torch.testing.assert_close(module(), torch.tensor([[1.0]]))
+
+
 def test_arguments_giving_a_variable_different_domains_are_refused():
     formula = parse_formula(
         "expectation(X; forecast(X)_probability times w(X)_probability): =(X,a)_boolean"
@@ -214,3 +223,41 @@ def test_aggregations_binding_one_name_range_over_their_own_arguments():
         compiler.compile(weights, vowels)(), torch.tensor([[1.0, 1.0]])
     )
     torch.testing.assert_close(compiler.compile(both)(), torch.tensor([[2.0]]))
+
+
+def test_an_aggregation_binding_its_enclosing_one_s_name_over_other_values_ranges_over_its_own():
+    """The inner ``X`` is ``a, b``, the arguments of ``vowel``, inside the outer ``a, b, c``."""
+    formula = parse_formula(
+        "sum(X): (w(X)_probability times "
+        "(sum(X): (vowel(X)_probability times vowel(X)_probability)))"
+    )
+    compiler = Compiler(
+        atom_builders={**_BUILDERS, ("vowel", 1, "probability"): _Vowel}
+    )
+
+    torch.testing.assert_close(
+        compiler.compile(formula)(), torch.tensor([[0.1**2 + 0.9**2]])
+    )
+
+
+def test_an_aggregation_binding_its_enclosing_one_s_name_over_the_same_values_shares_its_atoms():
+    """Both sums read the one column ``w(X)``, built once and computed on 3 rows."""
+    built, rows = [], []
+
+    class Counted(_Weight):
+        def __init__(self, atoms):
+            built.append(atoms)
+            super().__init__(atoms)
+
+        def forward_predicate(self, x):
+            rows.append(x.numel())
+            return super().forward_predicate(x)
+
+    formula = parse_formula(
+        "sum(X): (w(X)_probability times "
+        "(sum(X): (w(X)_probability times w(X)_probability)))"
+    )
+    module = Compiler(atom_builders={("w", 1, "probability"): Counted}).compile(formula)
+
+    torch.testing.assert_close(module(), torch.tensor([[0.2**2 + 0.5**2 + 0.3**2]]))
+    assert (len(built), rows) == (1, [3])

@@ -33,8 +33,9 @@ from deeplog.algebraic import structure_registry
 from deeplog.circuit import Circuit
 from deeplog.circuit import knowledge_compile
 from deeplog.circuit import transform_circuit
+from deeplog.circuit.backends import circuit_roles
 from deeplog.circuit.backends import register_klay_semiring
-from deeplog.circuit.backends import routed_operators
+from deeplog.circuit.backends import routes
 from deeplog.circuit.backends import select_backend
 from deeplog.symbol import FalseSymbol
 from deeplog.symbol import TrueSymbol
@@ -253,8 +254,12 @@ def test_the_generic_evaluator_routes_every_operator():
         },
     )
 
-    assert select_backend(Circuit(fuzzy)) == "generic"
-    assert routed_operators(fuzzy, "generic") == fuzzy.operators
+    circuit = Circuit(fuzzy)
+    a, b = [circuit.get_leaf_node((x,)) for x in "ab"]
+    nodes = [circuit.get_operator(name)(a, b) for name in sorted(fuzzy.operators)]
+
+    assert select_backend(circuit) == "generic"
+    assert all(routes("generic", circuit, node) for node in nodes)
 
 
 def test_the_backend_walks_route_the_semiring_roles():
@@ -262,13 +267,24 @@ def test_the_backend_walks_route_the_semiring_roles():
 
     ``and``/``or``/``not`` and ``times``/``plus``/``negate`` are the same three
     nodes under two spellings, which is why neither backend needs a table of
-    operator names.
+    operator names. Klay negates a literal only.
     """
-    for backend in ("klay", "kc"):
-        assert routed_operators(BOOLEAN, backend) == frozenset({"and", "or", "not"})
-        assert routed_operators(PROBABILITY, backend) == frozenset(
-            {"times", "plus", "negate"}
-        )
+    for structure, (product, sum_, negation) in (
+        (BOOLEAN, ("and", "or", "not")),
+        (PROBABILITY, ("times", "plus", "negate")),
+    ):
+        assert circuit_roles(structure) == {
+            "product": product,
+            "sum": sum_,
+            "negation": negation,
+        }
+        circuit = Circuit(structure)
+        a, b = [circuit.get_leaf_node((x,)) for x in "ab"]
+        op = circuit.get_operator
+        assert routes("klay", circuit, op(product)(a, b))
+        assert routes("klay", circuit, op(sum_)(a, b))
+        assert routes("klay", circuit, op(negation)(a))
+        assert not routes("klay", circuit, op(negation)(op(sum_)(a, b)))
 
 
 def test_a_division_is_a_circuit_node_that_no_backend_walk_routes():
@@ -279,14 +295,14 @@ def test_a_division_is_a_circuit_node_that_no_backend_walk_routes():
     circuit accepts the node like any other.
     """
     assert "divide" in PROBABILITY.operators
-    assert "divide" not in routed_operators(PROBABILITY, "klay")
-    assert "divide" not in routed_operators(PROBABILITY, "kc")
+    assert "divide" not in circuit_roles(PROBABILITY).values()
 
     circuit = Circuit("probability")
     node = circuit.get_operator("divide")(
         circuit.get_leaf_node(("a",)), circuit.get_leaf_node(("b",))
     )
     assert circuit._get_node(node).node_type == "divide"
+    assert not routes("klay", circuit, node)
 
 
 def test_the_backend_never_depends_on_the_graph():

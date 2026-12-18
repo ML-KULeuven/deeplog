@@ -245,14 +245,13 @@ class ShapeMismatchException(Exception):
                 f"{prefix}: missing, expected sym_shape={sym.sym_shape} symbols={sym}"
             ]
         expected_dims = sym.sym_shape
-        # _validate_symtensor compares tensor.shape[1:1+N] to expected_dims[:T-1]
         cmp_len = min(len(expected_dims), max(len(tensor.shape) - 1, 0))
         mismatch_dim = None
         for k in range(cmp_len):
             if tensor.shape[1 + k] != expected_dims[k]:
                 mismatch_dim = k
                 break
-        too_few_dims = cmp_len < len(expected_dims)
+        too_few_dims = len(tensor.shape) < 1 + len(expected_dims)
         if mismatch_dim is None and not too_few_dims:
             return []  # this tensor is fine
         header = (
@@ -274,11 +273,9 @@ class ShapeMismatchException(Exception):
 
 
 def _validate_symtensor(tensor: torch.Tensor, symtensor: SymTensor) -> bool:
-    """Check whether ``tensor`` matches the leading dimensions of ``symtensor``."""
-    return (
-        tensor.shape[1 : len(symtensor.sym_shape) + 1]
-        == symtensor.sym_shape[: len(tensor.shape)]
-    )
+    """Whether ``tensor`` has a batch dimension and then the dimensions of ``symtensor``."""
+    dimensions = symtensor.sym_shape
+    return tensor.dim() > 0 and tensor.shape[1 : len(dimensions) + 1] == dimensions
 
 
 def correct_shape(args: tuple[torch.Tensor], shape: Shape) -> bool:

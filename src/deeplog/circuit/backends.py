@@ -4,15 +4,17 @@
 Backend selection follows the algebra alone: Klay when a Klay semiring implements
 the structure, the generic evaluator otherwise. It never consults the graph.
 
-:func:`routed_operators` reports the operators the selected backend has a node
-for. An operator outside that set is not a reason to pick another backend:
+:func:`routes` says whether the selected backend has a node for an operator node.
+One it has none for is not a reason to pick another backend:
 :mod:`deeplog.circuit.split` cuts the graph there, applies the algebra's own
 ``operator_fns`` entry to the compiled operands, and hands the value to the
-circuit above as a leaf. That is how a semifield's ``divide`` compiles.
+circuit above as a leaf. That is how a semifield's ``divide`` compiles, and a
+complement Klay cannot apply.
 """
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import TYPE_CHECKING
 
 from ..algebraic import BOOLEAN
@@ -78,22 +80,40 @@ def klay_semiring(structure: AlgebraicStructure) -> str:
         ) from None
 
 
-def routed_operators(structure: AlgebraicStructure, backend: str) -> frozenset[str]:
-    """Operator names ``backend`` has a circuit node for.
+def routes(
+    backend: str, circuit: Circuit, node_id: int, frontier: Collection[int] = ()
+) -> bool:
+    """Whether ``backend`` has a node for the operator node ``node_id`` of ``circuit``.
 
-    Klay and the knowledge-compilation walks build one node per semiring role, so
-    they route the names this structure spells its product, sum and complement
-    with: ``and``/``or``/``not`` in :data:`~deeplog.algebraic.BOOLEAN` and
-    ``times``/``plus``/``negate`` in :data:`~deeplog.algebraic.PROBABILITY` are
-    the same three nodes. The generic evaluator dispatches out of
-    ``operator_fns`` and routes everything the structure defines.
+    The generic evaluator dispatches out of ``operator_fns`` and routes every
+    operator the structure defines. Klay builds one node per semiring role, by
+    role rather than by name: ``and``/``or``/``not`` in
+    :data:`~deeplog.algebraic.BOOLEAN` and ``times``/``plus``/``negate`` in
+    :data:`~deeplog.algebraic.PROBABILITY` are the same three nodes. It routes
+    the product and the sum, and the complement of a literal, which is all Klay
+    negates: a leaf, a ``frontier`` node, a constant other than the identities,
+    or a complement of one of those.
 
-    An operator outside this set is cut
+    An operator node it does not route is cut
     (:func:`~deeplog.circuit.split.find_cuts`).
     """
+    operation, operands = circuit.operation(node_id)
     if backend == "generic":
-        return structure.operators
-    return frozenset(circuit_roles(structure).values())
+        return operation in circuit.structure.operators
+    roles = circuit_roles(circuit.structure)
+    if operation in (roles.get("product"), roles.get("sum")):
+        return True
+    if operation != roles.get("negation"):
+        return False
+    (operand,) = operands
+    while operand not in frontier and circuit.operation(operand)[0] == operation:
+        (operand,) = circuit.operation(operand)[1]
+    if operand in frontier:
+        return True
+    return circuit.operation(operand)[0] in ("leaf", "constant") and operand not in (
+        circuit.zero_node,
+        circuit.one_node,
+    )
 
 
 #: The roles a diagram walk has a node for. Any other operator a structure

@@ -21,7 +21,10 @@ structure that syntax parses into.
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Iterable
+from collections.abc import Iterator
 from dataclasses import dataclass
+from dataclasses import field
 from dataclasses import fields
 from functools import cached_property
 from typing import TYPE_CHECKING
@@ -68,8 +71,8 @@ class _ValueHashed:
     """A frozen node hashed by value, once, when it is built.
 
     Its children are built before it and hash in constant time, so hashing a
-    formula does not recurse however deeply it nests. It pickles as its fields,
-    so a loaded node hashes afresh.
+    formula does not recurse however deeply it nests. It pickles as the fields
+    it is built from, so a loaded node hashes afresh.
     """
 
     _hash: int
@@ -84,7 +87,12 @@ class _ValueHashed:
         return type(self), self._values()
 
     def _values(self) -> tuple:
-        return tuple(getattr(self, field.name) for field in fields(self))  # pyright: ignore[reportArgumentType]
+        """The values of the fields the node is built from."""
+        return tuple(
+            getattr(self, entry.name)
+            for entry in fields(self)  # pyright: ignore[reportArgumentType]
+            if entry.init
+        )
 
 
 @dataclass(frozen=True, repr=False)
@@ -132,12 +140,14 @@ class UnaryOp(_ValueHashed, FormulaNodeDisplay):
 
     operator: str
     operand: FormulaNode
+    structure: str | None = field(init=False, compare=False)
+    """The structure of its operand, which it carries."""
     __hash__ = _ValueHashed.__hash__
 
-    @property
-    def structure(self) -> str | None:
-        """A unary operator carries its operand's structure."""
-        return self.operand.structure
+    def __post_init__(self) -> None:
+        """Take the operand's structure, then hash the node."""
+        object.__setattr__(self, "structure", self.operand.structure)
+        super().__post_init__()
 
 
 @dataclass(frozen=True, repr=False)
@@ -147,13 +157,15 @@ class BinaryOp(_ValueHashed, FormulaNodeDisplay):
     operator: str
     lhs: FormulaNode
     rhs: FormulaNode
+    structure: str | None = field(init=False, compare=False)
+    """The structure both operands share, or ``None`` if they disagree."""
     __hash__ = _ValueHashed.__hash__
 
-    @property
-    def structure(self) -> str | None:
-        """The structure shared by both operands, or ``None`` if they disagree."""
+    def __post_init__(self) -> None:
+        """Take the structure the operands share, then hash the node."""
         left, right = self.lhs.structure, self.rhs.structure
-        return left if left == right else None
+        object.__setattr__(self, "structure", left if left == right else None)
+        super().__post_init__()
 
 
 @dataclass(frozen=True, repr=False)
@@ -182,22 +194,20 @@ class AggregationOp(_ValueHashed, FormulaNodeDisplay):
 
     operation: str
     operands: tuple[FormulaNode, ...]
+    structure: str | None = field(init=False, compare=False)
+    """The structure every operand shares, or ``None`` if they disagree."""
     __hash__ = _ValueHashed.__hash__
 
     def __post_init__(self) -> None:
-        """Refuse a node of no operand, then hash it."""
+        """Refuse a node of no operand, take the structure its operands share, then hash it."""
         if not self.operands:
             raise ValueError(
                 f"{self.operation}[] has no operand, so no algebra to aggregate in; "
                 "write the aggregator's value over nothing in its place."
             )
-        super().__post_init__()
-
-    @property
-    def structure(self) -> str | None:
-        """The structure every operand shares, or ``None`` if they disagree."""
         found = {operand.structure for operand in self.operands}
-        return found.pop() if len(found) == 1 else None
+        object.__setattr__(self, "structure", found.pop() if len(found) == 1 else None)
+        super().__post_init__()
 
 
 @dataclass(frozen=True, repr=False)
@@ -225,10 +235,13 @@ class Aggregation(_ValueHashed, FormulaNodeDisplay):
     binders: tuple[Symbol, ...]
     params: tuple[FormulaNode, ...]
     child: FormulaNode
+    structure: str | None = field(init=False, compare=False)
+    """An ``expectation``'s distribution's structure, or probability without
+    one; any other aggregation's child's."""
     __hash__ = _ValueHashed.__hash__
 
     def __post_init__(self) -> None:
-        """Refuse a binder that is not a variable, give an expectation its distribution, then hash the node."""
+        """Refuse a binder that is not a variable, give an expectation its distribution, take its structure, then hash the node."""
         for binder in self.binders:
             if not is_variable(binder):
                 raise ValueError(
@@ -238,16 +251,12 @@ class Aggregation(_ValueHashed, FormulaNodeDisplay):
                 )
         if self.operation == "expectation" and self.binders and not self.params:
             object.__setattr__(self, "params", (_independent(self.binders),))
+        if self.operation != "expectation":
+            structure = self.child.structure
+        else:
+            structure = self.params[0].structure if self.params else PROBABILITY.name
+        object.__setattr__(self, "structure", structure)
         super().__post_init__()
-
-    @property
-    def structure(self) -> str | None:
-        """An ``expectation`` is a value of its distribution's algebra, or of
-        probability without one; any other aggregation carries its child's
-        structure."""
-        if self.operation == "expectation":
-            return self.params[0].structure if self.params else PROBABILITY.name
-        return self.child.structure
 
 
 @dataclass(frozen=True, eq=False, repr=False)
@@ -276,25 +285,24 @@ class CircuitNode(FormulaNodeDisplay):
 
     circuit: Circuit
     node: int
+    #: The label of its algebra, the circuit's structure, as the formula names
+    #: it: a compiler may give a structure any label.
+    structure: str
     feeders: tuple[tuple[Symbol, FormulaNode], ...] = ()
 
     def __eq__(self, other: object) -> bool:
-        """Value identity is ``(circuit, node, feeders)``, including subclasses."""
+        """Value identity is ``(circuit, node, structure, feeders)``, including subclasses."""
         return (
             isinstance(other, CircuitNode)
             and self.circuit is other.circuit
             and self.node == other.node
+            and self.structure == other.structure
             and self.feeders == other.feeders
         )
 
     def __hash__(self) -> int:
         """Hash by the same identity used for equality."""
-        return hash((id(self.circuit), self.node, self.feeders))
-
-    @property
-    def structure(self) -> str:
-        """The algebraic structure name of the backing circuit."""
-        return self.circuit.structure.name
+        return hash((id(self.circuit), self.node, self.structure, self.feeders))
 
     @cached_property
     def children(self) -> tuple[FormulaNode, ...]:
@@ -398,6 +406,35 @@ def fold[T](
             continue
         memo[id(current)] = (current, _eliminate(current, factory, memo))
     return memo[id(node)][1]
+
+
+def subformulas(
+    roots: Iterable[FormulaNode],
+    enter: Callable[[FormulaNode], bool] = lambda node: True,
+) -> Iterator[FormulaNode]:
+    """Every node of the formulas ``roots``, roots included, each once, children first.
+
+    A node's children come before it in fold order, a lump's being its boundary
+    (:func:`children`). The children of a node ``enter`` refuses are not reached
+    through it.
+    """
+    seen: set[int] = set()
+    # An explicit stack rather than recursion, as in fold: a chain of casts can
+    # be thousands deep.
+    stack: list[tuple[FormulaNode, bool]] = [
+        (root, False) for root in reversed(list(roots))
+    ]
+    while stack:
+        node, ready = stack.pop()
+        if ready:
+            yield node
+            continue
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        stack.append((node, True))
+        if enter(node):
+            stack.extend((child, False) for child in reversed(children(node)))
 
 
 def operands(node: FormulaNode) -> tuple[FormulaNode, ...]:
@@ -505,7 +542,7 @@ def map_children(
             )
             if rebuilt == node.feeders:
                 return node
-            return CircuitNode(node.circuit, node.node, rebuilt)
+            return CircuitNode(node.circuit, node.node, node.structure, rebuilt)
         case UnaryOp(operator, operand):
             return UnaryOp(operator, f(operand))
         case BinaryOp(operator, lhs, rhs):

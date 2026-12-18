@@ -27,44 +27,44 @@ def reduction(
 ) -> list[tuple[DeepLogModule, int]]:
     """Compute each aggregation by reducing its operands over its binders' values.
 
-    The operands of the aggregations over the same binders are lowered
-    together, each with an axis for every one of those binders free in it,
-    which the aggregation's algebra reduces with its aggregator for the
-    aggregation's operation (:data:`~deeplog.algebraic.AggregationFn`). So each
-    subformula is evaluated once per assignment of the binders free in it, and
-    aggregations over the same binders evaluate what they share once. An atom
-    that holds binders at arguments of sort a named or a tensor domain is read
-    from its ground atoms, one for each combination of those binders' values,
-    which its builder receives in its place; a binder whose values cannot be
-    written, as rows of a tensor that are not numbers, is not among them. A
-    compiler computes this way every operation it has no other builder for.
+    The operands are lowered into the module the aggregations are lowered into,
+    each with an axis for every binder free in it, which the aggregation's
+    algebra reduces with its aggregator for the aggregation's operation
+    (:data:`~deeplog.algebraic.AggregationFn`). So each subformula is evaluated
+    once per assignment of the variables free in it, those the aggregations
+    above it bind included, and a subformula reading none of a binder is
+    evaluated outside its aggregation. An atom that holds binders at arguments
+    of sort a named or a tensor domain is read from its ground atoms, one for
+    each combination of those binders' values, which its builder receives in
+    its place; a binder whose values cannot be written, as rows of a tensor that
+    are not numbers, is not among them. A compiler computes this way every
+    operation it has no other builder for.
 
     Raises:
         NotImplementedError: If an aggregation's algebra has no aggregator for
             its operation.
     """
+    over = [lowering._over(node) for node in nodes]
+    groups: dict[tuple, list[int]] = {}
+    for index, (binders, _) in enumerate(over):
+        groups.setdefault((binders, lowering._height(nodes[index])), []).append(index)
     reports: dict[int, tuple[DeepLogModule, int]] = {}
-    groups: dict[tuple[Symbol, ...], list[int]] = {}
-    for index, node in enumerate(nodes):
-        groups.setdefault(node.binders, []).append(index)
-    for binders, members in groups.items():
-        operands = {
-            index: (nodes[index].child, *nodes[index].params) for index in members
-        }
-        distinct = list(dict.fromkeys(o for index in members for o in operands[index]))
-        body = lowering._lower_over(binders, distinct)
-        reductions: dict[tuple[str, tuple[Symbol, ...]], AggregationFn] = {}
+    for (binders, _), members in groups.items():
+        columns = list(dict.fromkeys(c for index in members for c in over[index][1]))
+        reductions: dict[tuple, tuple[Symbol, AggregationFn]] = {}
         keys = {}
         for index in members:
-            read = tuple(lowering._column(operand) for operand in operands[index])
-            keys[index] = (nodes[index].operation, read)
-            reductions.setdefault(
-                keys[index], aggregator(nodes[index], lowering.compiler)
-            )
+            node = nodes[index]
+            keys[index] = (node.operation, over[index][1])
+            if keys[index] not in reductions:
+                reductions[keys[index]] = (
+                    lowering._column(node),
+                    aggregator(node, lowering.compiler),
+                )
         module = AggregationModule(
-            [(binder, len(lowering.compiler.domain(binder))) for binder in binders],
-            body,
-            [(operation, op, read) for (operation, read), op in reductions.items()],
+            [(binder, len(lowering._domain(binder))) for binder in binders],
+            columns,
+            [(column, op, read) for (_, read), (column, op) in reductions.items()],
         )
         order = list(reductions)
         for index in members:
@@ -109,7 +109,7 @@ def _instead(
         name
         for name, other in algebras.items()
         if operation in other.aggregations
-        and (algebra.name, name) in compiler._transformation_builders
+        and compiler._transformation_builder(str(node.structure), name) is not None
     )
     if not targets:
         return (

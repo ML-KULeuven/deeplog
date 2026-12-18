@@ -14,7 +14,6 @@ node — see :func:`lower_klay`.
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
@@ -22,7 +21,6 @@ import klay
 import torch
 from torch import nn
 
-from ...algebraic import DeMorganAlgebra
 from ...module.wrappers import WrappedModule
 from ...shape import SymTensor
 from ..backends import circuit_roles
@@ -94,21 +92,16 @@ def lower_klay(
 ) -> DeepLogModule:
     """Lower a circuit to a Klay-backed torch module.
 
-    Klay negates only atoms, so a circuit in a
-    :class:`~deeplog.algebraic.DeMorganAlgebra` has its negations pushed down to
-    its atoms first. Every reachable leaf gets an input slot. So does every
-    reachable arbitrary-value constant node (``0.6`` in ``times(p, 0.6)``),
-    because Klay has no constant primitive beyond ``true``/``false``, but those
-    slots are pre-filled with their values and dropped from the module's input
-    shape, so they never surface as runtime inputs. Klay evaluates the resulting
+    Klay negates only literals, so ``circuit`` negates nothing else: its caller
+    cuts any other negation (:func:`~deeplog.circuit.backends.routes`). Every
+    reachable leaf gets an input slot. So does every reachable arbitrary-value
+    constant node (``0.6`` in ``times(p, 0.6)``), because Klay has no constant
+    primitive beyond ``true``/``false``, but those slots are pre-filled with
+    their values and dropped from the module's input shape, so they never
+    surface as runtime inputs. Klay evaluates the resulting
     circuit arithmetically, so a constant node shared by several parents (they
     are deduplicated by value) multiplies once per use, as written.
     """
-    structure = circuit.structure
-    if isinstance(structure, DeMorganAlgebra):
-        circuit, roots = _negation_normal_form(
-            circuit, structure, roots, frontier or {}
-        )
     klay_circuit = klay.Circuit()
     node_to_klay: dict[int, klay.NodePtr] = {}
     root_ids = list(roots.keys())
@@ -185,16 +178,6 @@ def lower_klay(
                 node_to_klay[node_id] = klay_circuit.and_node(klay_children)
         elif node.node_type == negation:
             (child_id,) = node.children
-            if child_id not in lit_id_of:
-                child_type = circuit._get_node(child_id).node_type
-                raise ValueError(
-                    f"Klay backend can only negate literals, but '{node.node_type}' "
-                    f"is applied to a '{child_type}' node (circuit node {child_id}). "
-                    f"Knowledge-compile it first "
-                    f"(deeplog.circuit.knowledge_compile), which produces a "
-                    f"d-DNNF, or push negation down to leaves before reaching "
-                    f"Klay (glab #138)."
-                )
             negated_id = -lit_id_of[child_id]
             lit_id_of[node_id] = negated_id
             node_to_klay[node_id] = klay_circuit.literal_node(negated_id)
@@ -266,82 +249,3 @@ def _wrap_with_constant_prefill(
         SymTensor(output_symbols),
         name=name,
     )
-
-
-def _negation_normal_form(
-    circuit: Circuit,
-    structure: DeMorganAlgebra,
-    roots: dict[int, Symbol],
-    frontier: Mapping[int, Symbol],
-) -> tuple[Circuit, dict[int, Symbol]]:
-    """``roots`` rewritten so that a negation applies only to an atom, and their circuit.
-
-    An atom is a leaf, a constant or a ``frontier`` node; a negated identity is
-    the other identity. ``structure`` is the circuit's, a De Morgan algebra, so
-    De Morgan's laws move a negation below a product or a sum. A subgraph
-    already in this form is its own rewrite. Where a node must be built, the
-    rewrite is built in a copy of ``circuit`` with the same node ids, and
-    ``circuit`` is left as it was.
-    """
-    product, sum_, negation = structure.product, structure.sum, structure.negation
-    dual = {product: sum_, sum_: product}
-    identities = {circuit.one_node: structure.zero, circuit.zero_node: structure.one}
-    target = circuit
-
-    def writable() -> Circuit:
-        nonlocal target
-        if target is circuit:
-            target = copy.deepcopy(circuit, {id(structure): structure})
-        return target
-
-    def atom(node: int) -> bool:
-        return node in frontier or circuit.operation(node)[0] in ("leaf", "constant")
-
-    built: dict[tuple[int, bool], int] = {}
-    stack = [(root, True, False) for root in roots]
-    while stack:
-        node, positive, ready = stack.pop()
-        if (node, positive) in built:
-            continue
-        operation, below = circuit.operation(node)
-        if atom(node):
-            if positive:
-                built[(node, positive)] = node
-            elif node in identities:
-                built[(node, positive)] = writable().get_leaf_node(identities[node])
-            else:
-                built[(node, positive)] = writable().get_operator(negation)(node)
-            continue
-        if operation not in dual and operation != negation:
-            raise ValueError(
-                f"'{operation}' is not a connective of '{structure.name}'; only "
-                f"'{product}', '{sum_}' and '{negation}' are."
-            )
-        if (
-            operation == negation
-            and positive
-            and atom(below[0])
-            and below[0] not in identities
-        ):
-            built[(node, positive)] = node
-            continue
-        polarity = not positive if operation == negation else positive
-        if not ready:
-            stack.append((node, positive, True))
-            stack.extend((operand, polarity, False) for operand in below)
-            continue
-        rewritten = [built[(operand, polarity)] for operand in below]
-        if operation == negation:
-            built[(node, positive)] = rewritten[0]
-        elif positive and rewritten == list(below):
-            built[(node, positive)] = node
-        else:
-            connective = operation if positive else dual[operation]
-            built[(node, positive)] = writable().get_operator(connective)(*rewritten)
-    normal: dict[int, Symbol] = {}
-    for root, name in roots.items():
-        node = built[(root, True)]
-        if node in normal:
-            node = writable().get_operator(product)(node)
-        normal[node] = name
-    return target, normal

@@ -20,6 +20,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 from typing import NamedTuple
 
+from ...shape import get_all_symbols
 from ...symbol import Symbol
 from ...symbol import get_args
 from ...symbol import get_predicate
@@ -36,6 +37,7 @@ from ..ast import Aggregation
 from ..ast import Atom
 from ..ast import FormulaNode
 from ..ast import children
+from ..ast import subformulas
 from .builder_protocols import DeclaresDomains
 
 
@@ -53,8 +55,9 @@ class Sorts:
     argument gives a domain ranges over the compiler's default
     (:meth:`~deeplog.formula.lowering.compiler.Compiler.domain`). The sorts are
     read from the modules of the compiler's atom builders, each predicate built
-    once for the atoms read together, and each atom's module is kept
-    (:meth:`module`).
+    once for the atoms read together, and each module is kept with those atoms
+    (:meth:`module`, :meth:`modules`). An atom of no variable that a module
+    built before computes is that module's: it has no sorts to read.
     """
 
     def __init__(self, compiler: Compiler) -> None:
@@ -68,8 +71,12 @@ class Sorts:
         #: The domain the arguments give each binder of an aggregation read so
         #: far, or its declared one, or ``None``, by node id.
         self._bound: dict[int, dict[Symbol, Domain | None]] = {}
-        #: The module its builder built for each atom read so far, by atom.
-        self._modules: dict[Symbol, DeepLogModule] = {}
+        #: The module its builder built for each atom read so far, by atom,
+        #: with every atom it was built for.
+        self._modules: dict[Symbol, tuple[DeepLogModule, frozenset[Symbol]]] = {}
+        #: The module computing each symbol a module built so far computes, the
+        #: first built, with the atoms it was built for.
+        self._computed: dict[Symbol, tuple[DeepLogModule, frozenset[Symbol]]] = {}
 
     def free(self, nodes: Iterable[FormulaNode]) -> dict[Symbol, Domain]:
         """The domain the arguments give each undeclared variable free in ``nodes``.
@@ -117,10 +124,11 @@ class Sorts:
         self._read([node])
         return frozenset(self._free[id(node)][1])
 
-    def module(self, node: Atom) -> DeepLogModule | None:
-        """The module ``node``'s builder built for it, with the atoms read beside it.
+    def module(self, node: Atom) -> tuple[DeepLogModule, frozenset[Symbol]] | None:
+        """The module ``node``'s builder built for it, with every atom it was built for.
 
-        ``None`` for an atom no builder gives sorts.
+        Those are the atoms of ``node``'s predicate read beside it. ``None`` for
+        an atom no builder gives sorts.
 
         Raises:
             TypeError: If an atom builder returns a module that declares no sorts.
@@ -128,27 +136,24 @@ class Sorts:
         self._read([node])
         return self._modules.get(node.atom)
 
+    def modules(self) -> list[tuple[DeepLogModule, frozenset[Symbol]]]:
+        """Every module built so far, in the order built, with the atoms it was built for."""
+        return list({id(built[0]): built for built in self._modules.values()}.values())
+
     def _read(self, nodes: list[FormulaNode]) -> None:
         """Read ``nodes`` and every node beneath them not read yet, children first."""
-        order: list[FormulaNode] = []
-        atoms: dict[Symbol, None] = {}
-        seen: set[int] = set()
-        stack = [(node, False) for node in nodes]
-        while stack:
-            node, expanded = stack.pop()
-            if expanded:
-                order.append(node)
-                continue
-            if id(node) in seen or id(node) in self._free:
-                continue
-            seen.add(id(node))
-            stack.append((node, True))
-            if isinstance(node, Atom):
-                if node.atom not in self._atoms:
-                    atoms[node.atom] = None
-            else:
-                stack.extend((child, False) for child in children(node))
-        self._read_atoms(atoms)
+        order = [
+            node
+            for node in subformulas(nodes, lambda node: id(node) not in self._free)
+            if id(node) not in self._free
+        ]
+        self._read_atoms(
+            dict.fromkeys(
+                node.atom
+                for node in order
+                if isinstance(node, Atom) and node.atom not in self._atoms
+            )
+        )
         for node in order:
             if isinstance(node, Atom):
                 free = self._atoms[node.atom]
@@ -180,7 +185,11 @@ class Sorts:
                 continue
             key = (*get_predicate(unwrap_structure(atom)), structure)
             builder = self._compiler._atom_builders.get(key)
-            if builder is not None and builder is not self._compiler._equality:
+            if builder is None or builder is self._compiler._equality:
+                continue
+            if not self._atoms[atom] and atom in self._computed:
+                self._modules[atom] = self._computed[atom]
+            else:
                 grouped.setdefault(key, []).append(atom)
         for key, members in grouped.items():
             module = self._compiler._atom_builders[key](members)
@@ -192,8 +201,11 @@ class Sorts:
                     "domain of each argument, as every Predicate does "
                     "(DeclaresDomains)."
                 )
+            built = (module, frozenset(members))
+            for symbol in get_all_symbols(module.get_output_shape()):
+                self._computed.setdefault(symbol, built)
             for atom in members:
-                self._modules[atom] = module
+                self._modules[atom] = built
                 arguments = get_args(unwrap_structure(atom))
                 uses = self._atoms[atom]
                 for argument, sort in zip(

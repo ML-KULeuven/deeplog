@@ -6,7 +6,6 @@ import torch
 
 from deeplog import SymTensor
 from deeplog import WrappedModule
-from deeplog import with_structure
 from deeplog.algebraic import BOOLEAN
 from deeplog.algebraic import GODEL
 from deeplog.algebraic import LOGPROBABILITY
@@ -16,7 +15,6 @@ from deeplog.module.aggregation_modules import AggregationModule
 from deeplog.module.aggregation_modules import AggregationOpModule
 from deeplog.module.aggregation_modules import missing_weight
 from deeplog.module.module_circuit import ModuleCircuit
-from deeplog.shape import sole_structure
 
 from ._utils import Counted
 from ._utils import values_along
@@ -69,21 +67,25 @@ def _scaled(column, variable, scale: float = 1.0) -> WrappedModule:
     )
 
 
-def _body(*modules, output) -> ModuleCircuit:
-    return ModuleCircuit(list(modules), SymTensor(output))
+def _reduced(*modules, aggregation: AggregationModule) -> ModuleCircuit:
+    """``aggregation``, reading the columns ``modules`` give, in one composition."""
+    return ModuleCircuit([*modules, aggregation], aggregation.get_output_shape())
 
 
 def test_aggregation_module():
-    """The body gives ``p(X)`` along ``X``, and the aggregator reduces it."""
-    body = _body(
-        values_along(X, torch.tensor([1.0, 2.0, 3.0])), _scaled(p_x, X), output=[p_x]
+    """``p(X)`` arrives along ``X``, and the aggregator reduces it."""
+    aggregation = AggregationModule([(X, 3)], [p_x], [(r, _sum, [p_x])])
+    module = _reduced(
+        values_along(X, torch.tensor([1.0, 2.0, 3.0])),
+        _scaled(p_x, X),
+        aggregation=aggregation,
     )
-    aggregation = AggregationModule([(X, 3)], body, [("sum", _sum, [p_x])])
 
-    assert aggregation.get_input_shape() == (SymTensor([a]),)
-    assert aggregation.get_output_shape() == SymTensor([("sum", ("binders", X), p_x)])
+    assert aggregation.get_input_shape() == SymTensor([p_x])
+    assert aggregation.get_output_shape() == SymTensor([r])
+    assert module.get_input_shape() == (SymTensor([a]),)
     torch.testing.assert_close(
-        aggregation(torch.tensor([[2.0], [1.0]])), torch.tensor([[12.0], [6.0]])
+        module(torch.tensor([[2.0], [1.0]])), torch.tensor([[12.0], [6.0]])
     )
 
 
@@ -95,12 +97,12 @@ def test_a_reduction_receives_each_column_over_the_assignments():
         received.extend(column.clone() for column in columns)
         return columns[0].sum(dim=1)
 
-    body = _body(
+    module = _reduced(
         values_along(X, torch.tensor([0.0, 1.0, 2.0])),
         _scaled(p_x, X),
-        output=[p_x, a],
+        aggregation=AggregationModule([(X, 3)], [p_x, a], [(r, op, [p_x, a])]),
     )
-    AggregationModule([(X, 3)], body, [("sum", op, [p_x, a])])(torch.tensor([[5.0]]))
+    module(torch.tensor([[5.0]]))
 
     torch.testing.assert_close(received[0], torch.tensor([[[0.0], [5.0], [10.0]]]))
     torch.testing.assert_close(received[1], torch.tensor([[[5.0], [5.0], [5.0]]]))
@@ -120,15 +122,17 @@ def test_the_assignments_are_in_row_major_order_of_the_binders():
 
     Z = ("Z",)
     r_yx = ("r", Y, X)
-    body = _body(
+    module = _reduced(
         values_along(X, torch.tensor([0.0, 1.0])),
         values_along(Y, torch.tensor([0.0, 10.0, 20.0])),
         WrappedModule(
             lambda y, x: y + x, (SymTensor([Y]), SymTensor([X])), SymTensor([r_yx])
         ),
-        output=[r_yx],
+        aggregation=AggregationModule(
+            [(X, 2), (Z, 2), (Y, 3)], [r_yx], [(r, op, [r_yx])]
+        ),
     )
-    AggregationModule([(X, 2), (Z, 2), (Y, 3)], body, [("sum", op, [r_yx])])()
+    module()
 
     expected = torch.tensor([0.0, 10.0, 20.0] * 2 + [1.0, 11.0, 21.0] * 2)
     torch.testing.assert_close(received[0], expected.reshape(1, 12, 1))
@@ -136,88 +140,38 @@ def test_the_assignments_are_in_row_major_order_of_the_binders():
 
 def test_a_binder_no_column_holds_ranges_over_its_domain_all_the_same():
     """``sum(X, Y): p(X)`` adds ``p(X)`` once for each of the 2 values of ``Y``."""
-    body = _body(
-        values_along(X, torch.tensor([1.0, 2.0, 3.0])), _scaled(p_x, X), output=[p_x]
-    )
-    aggregation = AggregationModule([(X, 3), (Y, 2)], body, [("sum", _sum, [p_x])])
-
-    torch.testing.assert_close(
-        aggregation(torch.tensor([[1.0]])), torch.tensor([[12.0]])
-    )
-
-
-def test_reductions_of_one_body_are_a_column_each():
-    """Two reductions read the columns of one body, which is evaluated once."""
-    counted = Counted(lambda v: torch.cat([v, 2 * v], dim=1))
-    body = _body(
+    module = _reduced(
         values_along(X, torch.tensor([1.0, 2.0, 3.0])),
-        WrappedModule(counted, SymTensor([X]), SymTensor([p_x, ("q", X)])),
-        output=[p_x, ("q", X)],
+        _scaled(p_x, X),
+        aggregation=AggregationModule([(X, 3), (Y, 2)], [p_x], [(r, _sum, [p_x])]),
     )
+
+    torch.testing.assert_close(module(torch.tensor([[1.0]])), torch.tensor([[12.0]]))
+
+
+def test_reductions_of_one_input_are_a_column_each():
+    """Two reductions read the columns of one module, which runs once."""
+    counted = Counted(lambda v: torch.cat([v, 2 * v], dim=1))
+    q_x = ("q", X)
     aggregation = AggregationModule(
         [(X, 3)],
-        body,
-        [
-            ("sum", _sum, [p_x]),
-            ("sum", _sum, [("q", X)]),
-            ("max", lambda v: v.amax(1), [("q", X)]),
-        ],
+        [p_x, q_x],
+        [(p, _sum, [p_x]), (q, _sum, [q_x]), (r, lambda v: v.amax(1), [q_x])],
+    )
+    module = _reduced(
+        values_along(X, torch.tensor([1.0, 2.0, 3.0])),
+        WrappedModule(counted, SymTensor([X]), SymTensor([p_x, q_x])),
+        aggregation=aggregation,
     )
 
-    assert aggregation.get_output_shape() == SymTensor(
-        [
-            ("sum", ("binders", X), p_x),
-            ("sum", ("binders", X), ("q", X)),
-            ("max", ("binders", X), ("q", X)),
-        ]
-    )
-    torch.testing.assert_close(aggregation(), torch.tensor([[6.0, 12.0, 6.0]]))
+    assert aggregation.get_output_shape() == SymTensor([p, q, r])
+    torch.testing.assert_close(module(), torch.tensor([[6.0, 12.0, 6.0]]))
     assert counted.rows == [3]
 
 
-def _aggregation_over(*columns) -> AggregationModule:
-    """Sum ``columns``, each ``a`` times the value of ``X``, over ``X``."""
-    body = _body(
-        values_along(X, torch.tensor([0.0, 1.0])),
-        *(_scaled(column, X) for column in columns),
-        output=list(columns),
-    )
-    return AggregationModule([(X, 2)], body, [("sum", _sum, list(columns))])
-
-
-def test_structure_is_carried_by_the_minted_output_symbol():
-    """The reduction is a value of the first column's algebra.
-
-    The tag goes on the *outside* of the new name — the reduction of a
-    probability is a probability — rather than staying buried on the child
-    symbols it wraps.
-    """
-    labelled = [with_structure(sym, "probability") for sym in (p_x, ("q", X))]
-
-    aggregation = _aggregation_over(*labelled)
-
-    assert aggregation.get_output_shape() == SymTensor(
-        [with_structure(("sum", ("binders", X), p_x, ("q", X)), "probability")]
-    )
-    assert sole_structure(aggregation.get_output_shape()) == "probability"
-
-
-def test_an_unlabelled_child_yields_an_unlabelled_aggregation():
-    """The module layer invents nothing: no label in, no label out.
-
-    Bare outputs are the outside-the-formula-layer case. The lowering
-    is what refuses them; ``AggregationModule`` on its own stays usable.
-    """
-    aggregation = _aggregation_over(p_x)
-
-    assert sole_structure(aggregation.get_output_shape()) is None
-
-
 def test_an_aggregation_needs_a_variable():
-    body = WrappedModule(lambda x: x, SymTensor([a]), SymTensor([p]))
-
     with pytest.raises(ValueError, match="at least one binder"):
-        AggregationModule([], body, [("sum", _sum, [p])])
+        AggregationModule([], [p], [(r, _sum, [p])])
 
 
 def test_an_aggregation_of_operands_aggregates_its_columns_in_order():

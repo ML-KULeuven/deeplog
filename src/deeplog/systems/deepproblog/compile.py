@@ -18,7 +18,6 @@ ground atom.
 from __future__ import annotations
 
 from collections.abc import Callable
-from collections.abc import Iterable
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -359,11 +358,13 @@ def _labelling(
     compiler: Compiler,
     atoms: Sequence[Symbol],
 ) -> DeepLogModule:
-    """The module labelling the factor atoms ``atoms``, a column named by each.
+    """The module labelling the factor atoms ``atoms``.
 
     A factor atom with a value in its binder's position is labelled by that
-    value's label, and one with its binder there by the label of the value the
-    binder holds. The module declares that position's domain, its variable's.
+    value's label, a column named by the atom. One with its binder there is
+    held by its ground atoms, the factor at each value of its variable, so the
+    module reads no variable. The module declares the domain of the binder's
+    position, its variable's.
 
     Raises:
         ValueError: If an atom asked for is no variable's factor.
@@ -380,8 +381,17 @@ def _labelling(
             f"{symbol_to_pretty_string(missing[0])} is not the factor of a variable "
             "of this program."
         )
-    table = _Table([known[factor] for factor in factors])
-    output = SymTensor(list(atoms))
+    labels: dict[Symbol, _Label] = {}
+    for factor in factors:
+        variable, position = known[factor]
+        held = range(len(variable.labels)) if position is None else (position,)
+        for index in held:
+            ground = variable.at(variable.domain.values[index])
+            labels.setdefault(
+                with_structure(ground, PROBABILITY.name), variable.labels[index]
+            )
+    table = _Table(list(labels.values()))
+    output = SymTensor(list(labels))
     gather = WrappedModule(table, SymTensor(table.inputs), output, name="labelling")
     built = _label_modules(table.label_atoms, compiler)
     return _Labels(
@@ -434,87 +444,41 @@ def _label_modules(atoms: Sequence[Symbol], compiler: Compiler) -> list[DeepLogM
 
 
 class _Table(torch.nn.Module):
-    """Reads each factor atom's label off a bank of constants and label columns.
+    """Reads each ground factor atom's label off a bank of constants and label columns.
 
-    Its inputs are the label atoms' columns and the binders' positions, in that
-    order (:attr:`inputs`).
+    Its inputs are the label atoms' columns (:attr:`inputs`).
     """
 
-    _rows: torch.Tensor
+    _sources: torch.Tensor
     _complements: torch.Tensor
-    _fixed: torch.Tensor
-    _bound: torch.Tensor
 
-    def __init__(self, evaluations: Sequence[tuple[_Variable, int | None]]) -> None:
-        """Lay out each evaluation's labels, one row of the bank per value."""
+    def __init__(self, labels: Sequence[_Label]) -> None:
+        """Lay out ``labels``, one output column each."""
         super().__init__()
-        constants: dict[float, None] = {}
-        atoms: dict[Symbol, None] = {}
-        binders: dict[Symbol, None] = {}
-        for variable, position in evaluations:
-            for label in _read(variable, position):
-                if isinstance(label.source, tuple):
-                    atoms.setdefault(label.source)
-                else:
-                    constants.setdefault(label.source)
-            if position is None:
-                binders.setdefault(variable.binder)
+        sources = list(dict.fromkeys(label.source for label in labels))
+        constants = [source for source in sources if not isinstance(source, tuple)]
+        atoms = [source for source in sources if isinstance(source, tuple)]
         bank = {source: i for i, source in enumerate([*constants, *atoms])}
-        width = max(len(variable.labels) for variable, _ in evaluations)
-        rows = torch.zeros(len(evaluations), width, dtype=torch.long)
-        complements = torch.zeros(len(evaluations), width, dtype=torch.bool)
-        fixed = torch.zeros(len(evaluations), dtype=torch.long)
-        bound = torch.full((len(evaluations),), -1, dtype=torch.long)
-        binder_column = {binder: i for i, binder in enumerate(binders)}
-        for e, (variable, position) in enumerate(evaluations):
-            for value, label in enumerate(variable.labels):
-                if position is None or value == position:
-                    rows[e, value] = bank[label.source]
-                    complements[e, value] = label.complement
-            if position is None:
-                bound[e] = binder_column[variable.binder]
-            else:
-                fixed[e] = position
-        #: The label atoms read as columns, and then the binders read as positions.
-        self.label_atoms = list(atoms)
-        self.inputs = [
-            *(with_structure(atom, PROBABILITY.name) for atom in atoms),
-            *binders,
-        ]
+        #: The label atoms read as columns.
+        self.label_atoms = atoms
+        self.inputs = [with_structure(atom, PROBABILITY.name) for atom in atoms]
         #: Held exactly, and made a tensor in the dtype of the values they meet,
-        #: or the default dtype where those are positions alone.
-        self.constants = list(constants)
-        self.register_buffer("_rows", rows)
-        self.register_buffer("_complements", complements)
-        self.register_buffer("_fixed", fixed)
-        self.register_buffer("_bound", bound)
+        #: or the default dtype where there are none.
+        self.constants = constants
+        self.register_buffer(
+            "_sources", torch.tensor([bank[label.source] for label in labels])
+        )
+        self.register_buffer(
+            "_complements",
+            torch.tensor([label.complement for label in labels], dtype=torch.bool),
+        )
 
     def forward(self, values: torch.Tensor) -> torch.Tensor:
-        """Each evaluation's label, one column per evaluation."""
-        batch = values.shape[0]
-        labels = len(self.label_atoms)
+        """Each ground factor atom's label, one column each."""
         dtype = (
             values.dtype if values.is_floating_point() else torch.get_default_dtype()
         )
-        bank = torch.cat(
-            [
-                torch.tensor(self.constants, dtype=dtype, device=values.device).expand(
-                    batch, -1
-                ),
-                values[:, :labels],
-            ],
-            dim=1,
-        )
-        positions = self._fixed.expand(batch, -1).clone()
-        bound = self._bound >= 0
-        if bool(bound.any()):
-            binders = values[:, labels:][:, self._bound[bound]]
-            positions[:, bound] = binders.to(torch.long)
-        evaluation = torch.arange(len(self._fixed), device=values.device)
-        chosen = bank.gather(1, self._rows[evaluation, positions])
-        return torch.where(self._complements[evaluation, positions], 1 - chosen, chosen)
-
-
-def _read(variable: _Variable, position: int | None) -> Iterable[_Label]:
-    """The labels an evaluation at ``position`` reads: all of them for a binder."""
-    return variable.labels if position is None else (variable.labels[position],)
+        constants = torch.tensor(self.constants, dtype=dtype, device=values.device)
+        bank = torch.cat([constants.expand(values.shape[0], -1), values], dim=1)
+        chosen = bank[:, self._sources]
+        return torch.where(self._complements, 1 - chosen, chosen)
