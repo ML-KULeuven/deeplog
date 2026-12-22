@@ -230,3 +230,9 @@ def test_strip_literal_structure_raises_on_mismatch():
     wrapped = ("_", ("v1",), ("boolean",))
     with pytest.raises(ValueError):
         strip_literal_structure(wrapped, "real")
+
+
+@pytest.mark.parametrize("term", ["f()", "f( )", "f(,a)", "f(a,)", "f(a, ,b)", "f(g(a,))"])
+def test_parse_symbol_rejects_empty_arguments(term):
+    with pytest.raises(ValueError, match="empty argument"):
+        parse_symbol(term)

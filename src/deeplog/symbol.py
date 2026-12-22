@@ -232,6 +232,8 @@ def parse_symbol(
             raise ValueError(f"{symbol_str!r} brackets nothing.")
         return parse_argument(args_str)
     args = tuple(bracket_aware_split(args_str, ","))
+    if any(not arg.strip() for arg in args):
+        raise ValueError(f"{symbol_str!r} has an empty argument.")
     return functor, *(parse_argument(a) for a in args)
 
 
