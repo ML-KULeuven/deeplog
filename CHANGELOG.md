@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `parse_symbol` raises `ValueError` for empty arguments such as `f()` and
+  `f(a,)`. These used to create empty names that crashed variable checks.
+  Write a zero-arity atom as `f`.
+
 ## [5.3.1] - 2026-12-18
 
 5.3.0 was not published: its changes are part of this release.
