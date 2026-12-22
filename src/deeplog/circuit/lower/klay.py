@@ -10,10 +10,14 @@ identity-constant children dropped, producing a shallow circuit.
 Klay's only constant primitives are ``true``/``false``, so an arbitrary numeric
 constant is carried as an input slot pre-filled with its value rather than as a
 node — see :func:`lower_klay`.
+
+Klay evaluates the structure's product and sum. A negated literal weighs the
+structure's own complement of the literal.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
@@ -31,6 +35,21 @@ if TYPE_CHECKING:
     from ...module.deeplog_module import DeepLogModule
     from ...symbol import Symbol
     from ..circuit import Circuit
+
+
+class _Complemented(nn.Module):
+    """A Klay module given ``complement`` of its inputs as its negated literals."""
+
+    def __init__(
+        self, inner: nn.Module, complement: Callable[[torch.Tensor], torch.Tensor]
+    ):
+        super().__init__()
+        self._inner = inner
+        self._complement = complement
+
+    def forward(self, x):
+        """Evaluate the circuit on ``x`` and on its complement."""
+        return self._inner(x, self._complement(x))
 
 
 class ConstantPrefillModule(nn.Module):
@@ -198,6 +217,10 @@ def lower_klay(
     torch_module = klay_circuit.to_torch_module(
         klay_semiring(circuit.structure), compile=False
     )
+    if negation is not None:
+        torch_module = _Complemented(
+            torch_module, circuit.structure.operator_fns[negation]
+        )
     input_symbols = list(leaf_nodes)
     # The constant slots are named like any other atom: the symbol the constant
     # was written as. They are pre-filled, so the names are internal only.

@@ -43,7 +43,7 @@ def register_klay_semiring(structure: AlgebraicStructure, semiring: str) -> None
 
     Makes it eligible for the Klay fast path. ``structure`` must be a
     :class:`~deeplog.algebraic.Semiring`, since the claim is about its product
-    and sum, and, where it has one, its complement, which Klay applies to atoms.
+    and sum.
     """
     if not isinstance(structure, Semiring):
         raise ValueError(

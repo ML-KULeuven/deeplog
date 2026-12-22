@@ -2287,6 +2287,48 @@ def test_an_aggregation_may_read_another_over_the_same_binder():
     )
 
 
+@pytest.mark.parametrize(
+    ("formula", "inputs", "expected"),
+    [
+        (
+            "sum(Y): ((a(Y)_probability divide b(Y)_probability) plus "
+            "(c(Y)_probability divide d(Y)_probability))",
+            {"a(v1)": 0.2, "a(v2)": 0.3, "b(v1)": 0.5, "b(v2)": 0.6}
+            | {"c(v1)": 0.1, "c(v2)": 0.2, "d(v1)": 0.4, "d(v2)": 0.8},
+            0.2 / 0.5 + 0.3 / 0.6 + 0.1 / 0.4 + 0.2 / 0.8,
+        ),
+        (
+            "sum(X, Y): "
+            "((a(Y)_probability divide b(Y)_probability) times c(X)_probability)",
+            {"a(v1)": 0.2, "a(v2)": 0.3, "b(v1)": 0.5, "b(v2)": 0.6}
+            | {"c(v1)": 0.5, "c(v2)": 0.25},
+            (0.2 / 0.5 + 0.3 / 0.6) * (0.5 + 0.25),
+        ),
+        (
+            "forall(Y): ((a(Y)_godel implies b(Y)_godel) and c_godel)",
+            {"a(v1)": 0.2, "a(v2)": 0.7, "b(v1)": 0.5, "b(v2)": 0.6, "c": 0.9},
+            0.6,
+        ),
+    ],
+)
+def test_a_cut_over_a_bound_variable_feeds_the_circuit_above_it(
+    formula, inputs, expected
+):
+    """A quotient or an implication over ``Y`` under a circuit that reads more."""
+    values = Domain.of(["v1", "v2"])
+    compiler = Compiler(variables={("X",): values, ("Y",): values})
+    structure = "godel" if "godel" in formula else "probability"
+
+    module = reshape(
+        compiler.compile(parse_formula(formula)),
+        input=SymTensor([f"{atom} _ {structure}" for atom in inputs]),
+    )
+
+    torch.testing.assert_close(
+        module(torch.tensor([list(inputs.values())])), torch.tensor([[expected]])
+    )
+
+
 def test_an_aggregation_of_operands_needs_its_algebra_s_aggregator():
     with pytest.raises(NotImplementedError, match="no aggregator 'sum'"):
         parse_formula_to_module("sum[a_godel, b_godel]")
