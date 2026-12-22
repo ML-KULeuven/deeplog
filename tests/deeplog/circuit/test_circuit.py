@@ -292,6 +292,42 @@ class TestCircuitToModule:
         assert find_cuts(circuit, [literals], "klay") == set()
         assert find_cuts(circuit, [compound], "klay") == {compound}
 
+    @pytest.mark.parametrize(
+        ("structure", "value"),
+        [
+            ("logprobability", math.log(0.5)),
+            ("logprobability", 0.0),
+            ("probability", 1.5),
+            ("mpe", 1.5),
+        ],
+    )
+    def test_klay_weighs_a_negated_literal_by_the_algebra_s_complement(
+        self, structure, value
+    ):
+        """In value and in gradient, at the edges of the complement too."""
+        circuit = Circuit(structure)
+        negation = circuit.structure.negation
+        negated = circuit.get_operator(negation)(circuit.get_leaf_node(("a",)))
+        module = circuit.to_module({negated: ("result",)})
+        complement = circuit.structure.get_operator_fn(negation)
+
+        x = torch.tensor([[value]], requires_grad=True)
+        torch.testing.assert_close(module(x), complement(x))
+        torch.testing.assert_close(
+            *torch.autograd.grad(module(x).sum(), x),
+            *torch.autograd.grad(complement(x).sum(), x),
+        )
+
+    def test_a_literal_at_one_has_a_gradient_in_log_space(self):
+        """Its complement is ``-inf``, and the circuit does not read it."""
+        circuit = Circuit("logprobability")
+        a, b = [circuit.get_leaf_node((x,)) for x in "ab"]
+        module = circuit.to_module({circuit.get_operator("times")(a, b): ("result",)})
+
+        x = torch.tensor([[0.0, math.log(0.3)]], requires_grad=True)
+        (gradient,) = torch.autograd.grad(module(x).sum(), x)
+        assert gradient.tolist() == [[1.0, 1.0]]
+
     def test_a_negation_de_morgan_cannot_cross_is_cut_in_godel(self):
         """Not (a implies b): the negation stays above the implication, and both are cut."""
         circuit = Circuit("godel")

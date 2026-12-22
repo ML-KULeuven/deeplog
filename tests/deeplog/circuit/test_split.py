@@ -11,6 +11,7 @@ from deeplog.circuit.lower.generic import GenericCircuitModule
 from deeplog.module.columnwise import ColumnwiseModule
 from deeplog.module.wrappers import WrappedModule
 from deeplog.shape import get_all_symbols
+from deeplog.symbol import free_variables
 
 
 def _compiled_circuits(module):
@@ -155,3 +156,16 @@ def test_a_cut_can_be_a_root_and_feed_the_circuit_above_it():
     torch.testing.assert_close(
         module(torch.tensor([[0.4, 0.5, 0.25]])), torch.tensor([[0.8, 0.2]])
     )
+
+
+def test_a_cut_value_is_named_over_the_variables_of_its_leaves():
+    """A column has an axis for each variable in its name."""
+    circuit = Circuit("probability")
+    a, b = circuit.get_leaf_node(("a", ("Y",))), circuit.get_leaf_node(("b", ("Y",)))
+    quotient = circuit.get_operator("divide")(a, b)
+    scaled = circuit.get_operator("times")(quotient, circuit.get_leaf_node(("k",)))
+    module = circuit.to_module({scaled: ("q", ("Y",))})
+
+    (combination,) = _combinations(module)
+    (cut_column,) = get_all_symbols(combination.get_output_shape())
+    assert free_variables(cut_column) == (("Y",),)

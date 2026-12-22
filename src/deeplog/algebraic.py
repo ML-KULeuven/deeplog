@@ -77,12 +77,12 @@ def _plus(a: Tensor, b: Tensor) -> Tensor:
 
 def _complement(x: Tensor) -> Tensor:
     """Default complement: ``one - x``."""
-    return 1.0 - x
+    return 1 - x
 
 
 def _unit_complement(x: Tensor) -> Tensor:
     """The complement in ``[0, 1]``: ``1 - x``, and zero where ``x`` exceeds one."""
-    return (1.0 - x).clamp_min(0)
+    return (1 - x).clamp_min(0)
 
 
 def _log_complement(x: Tensor) -> Tensor:

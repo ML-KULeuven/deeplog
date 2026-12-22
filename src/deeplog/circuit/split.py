@@ -17,7 +17,6 @@ a division under a division needs no extra machinery.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
@@ -26,6 +25,7 @@ from ..module.module_circuit import compose_modules
 from ..shape import SymTensor
 from ..shape import get_all_symbols
 from ..symbol import Symbol
+from ..symbol import free_variables
 from ..symbol import with_structure
 from .backends import routes
 from .circuit import Circuit
@@ -92,20 +92,17 @@ def lower_across_cuts(
         for child in circuit._get_node(node_id).children:
             if child not in operands:
                 operands.append(child)
-    lower = to_module(
-        circuit,
-        {node_id: _value_symbol(circuit, node_id) for node_id in operands},
-        frontier=frontier,
-    )
+    operand_names = {n: _value_symbol(circuit, n) for n in operands}
+    lower = to_module(circuit, operand_names, frontier=frontier)
 
     # A cut that the caller asked for by name is *named* by it: the value the
     # combination computes is that output, and the circuit above (if any) reads
     # it under the same name. Anything else is named for the node it computes.
-    def cut_name(node_id: int) -> Symbol:
-        return roots.get(node_id) or _value_symbol(circuit, node_id)
+    cut_names = {n: roots.get(n) or _value_symbol(circuit, n) for n in boundary}
 
+    names = operand_names | cut_names
     combined = [
-        _combine(circuit, lower, members, operator, arity, cut_name)
+        _combine(circuit, lower, members, operator, arity, names)
         for (operator, arity), members in _by_operator(circuit, boundary).items()
     ]
     wanted = SymTensor([roots[node_id] for node_id in root_ids])
@@ -123,11 +120,7 @@ def lower_across_cuts(
     # The region above the cuts is this same circuit, lowered bounded at them:
     # each cut is an input slot named for the value the combination computes, so
     # the two are wired by symbol like any other boundary.
-    upper = to_module(
-        circuit,
-        upper_roots,
-        frontier={**(frontier or {}), **{n: cut_name(n) for n in boundary}},
-    )
+    upper = to_module(circuit, upper_roots, frontier={**(frontier or {}), **cut_names})
     return _packed(circuit, root_ids, [upper, *combined], wanted, frontier)
 
 
@@ -159,10 +152,18 @@ def _value_symbol(circuit: Circuit, node_id: int) -> Symbol:
 
     Keyed by node id rather than descriptive, since circuits deduplicate leaves
     but not operators: two distinct nodes can apply the same operator to the same
-    operands, and these names have to tell their columns apart. Labelled with
-    the circuit's algebra.
+    operands, and these names have to tell their columns apart. Over the
+    variables of the leaves the node reaches, which are the axes of its column,
+    and labelled with the circuit's algebra.
     """
-    return with_structure((f"{circuit.name}_n{node_id}",), circuit.structure.name)
+    variables = dict.fromkeys(
+        variable
+        for leaf in circuit.reachable_leaf_names([node_id])
+        for variable in free_variables(leaf)
+    )
+    return with_structure(
+        (f"{circuit.name}_n{node_id}", *variables), circuit.structure.name
+    )
 
 
 def _above_cuts(circuit: Circuit, root_ids: list[int], cuts: set[int]) -> set[int]:
@@ -203,21 +204,26 @@ def _combine(
     members: list[int],
     operator: str,
     arity: int,
-    cut_name: Callable[[int], Symbol],
+    names: Mapping[int, Symbol],
 ) -> DeepLogModule:
     """Apply ``operator`` to the operand columns of every cut in ``members``.
 
     One module for the whole group: ``lower`` is evaluated once and the operator
     applied across one column group per operand position. A circuit with two
-    different unroutable operators gets one of these per operator.
+    different unroutable operators gets one of these per operator. ``names``
+    gives the column of every operand and of every cut.
     """
     operator_fn = circuit.structure.operator_fns[operator]
     columns = tuple(
         tuple(
-            _value_symbol(circuit, circuit._get_node(node_id).children[position])
-            for node_id in members
+            names[circuit._get_node(node_id).children[position]] for node_id in members
         )
         for position in range(arity)
     )
-    names = tuple(cut_name(node_id) for node_id in members)
-    return ColumnwiseModule(operator_fn, lower, *columns, names=names, name=operator)
+    return ColumnwiseModule(
+        operator_fn,
+        lower,
+        *columns,
+        names=tuple(names[node_id] for node_id in members),
+        name=operator,
+    )
