@@ -641,6 +641,52 @@ def test_a_sum_in_log_space_is_the_log_of_the_sum():
 
 
 @pytest.mark.parametrize(
+    ("algebra", "operator", "identity"),
+    [
+        (BOOLEAN, "exists", 0.0),
+        (BOOLEAN, "forall", 1.0),
+        (GODEL, "exists", 0.0),
+        (GODEL, "forall", 1.0),
+        (MPE, "sum", 0.0),
+    ],
+)
+def test_an_empty_aggregation_by_max_or_min_is_its_identity(
+    algebra, operator, identity
+):
+    """A maximum over nothing is zero and a minimum over nothing is one."""
+    values = torch.empty(2, 0, 1, dtype=torch.float64, requires_grad=True)
+    result = algebra.get_aggregation_fn(operator)(values)
+    torch.testing.assert_close(
+        result, torch.full((2, 1), identity, dtype=torch.float64)
+    )
+    assert result.requires_grad
+
+
+def test_exists_and_forall_over_an_empty_domain_return_false_and_true():
+    """An empty variable domain is no assignment, not an error."""
+
+    class Even(Predicate):
+        def __init__(self, atoms):
+            super().__init__(atoms, (Domain.of_values(),))
+
+        def forward_predicate(self, digits: torch.Tensor) -> torch.Tensor:
+            return (digits % 2 == 0).to(digits.dtype)
+
+    for formula, expected in (
+        ("exists(Digit): even(Digit)_boolean", 0.0),
+        ("forall(Digit): even(Digit)_boolean", 1.0),
+    ):
+        compiler = Compiler(
+            variables={("Digit",): Domain.of_tensor(torch.arange(0))},
+            atom_builders={("even", 1, "boolean"): Even},
+        )
+        module = parse_formula_to_module(formula, compiler=compiler)
+        torch.testing.assert_close(
+            module().to(torch.float64), torch.tensor([[expected]], dtype=torch.float64)
+        )
+
+
+@pytest.mark.parametrize(
     ("algebra", "one", "zero"),
     [(PROBABILITY, 1.0, 0.0), (MPE, 1.0, 0.0), (LOGPROBABILITY, 0.0, -math.inf)],
 )
