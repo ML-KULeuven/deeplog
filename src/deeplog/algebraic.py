@@ -147,12 +147,16 @@ def _log_sum_over(values: Tensor) -> Tensor:
 
 
 def _max_over(values: Tensor) -> Tensor:
-    """The greatest of ``values`` over the assignments."""
+    """The greatest of ``values`` over the assignments, and zero where there are none."""
+    if values.shape[1] == 0:
+        return (values.sum(dim=1) * 0).to(values.dtype)
     return values.amax(dim=1)
 
 
 def _min_over(values: Tensor) -> Tensor:
-    """The least of ``values`` over the assignments."""
+    """The least of ``values`` over the assignments, and one where there are none."""
+    if values.shape[1] == 0:
+        return (values.sum(dim=1) * 0 + 1).to(values.dtype)
     return values.amin(dim=1)
 
 
