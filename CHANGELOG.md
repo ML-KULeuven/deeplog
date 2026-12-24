@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **A unary operator's compound operand keeps its brackets** (#10). `str(UnaryOp("not", BinaryOp("or", a, b)))` printed `not a_boolean or b_boolean`, which `parse_formula` read back as `(not a) or b`; `and`, `implies` and `times` under a prefix operator, and an aggregation under one, lost their brackets the same way. `SymbolicFormulaFactory.create_unary_node` now parenthesises an operand that has a space at the top level, the rule `create_binary_node` already applies to its operands, so the printed text parses back to the same formula. An atom, a transformation or an `operation[operands]` under a prefix operator prints as before; a prefix operator over another, `not (not a_boolean)`, now carries brackets too. Compiled modules and values are unchanged.
+
 ## [5.3.2] - 2026-12-22
 
 ### Fixed
