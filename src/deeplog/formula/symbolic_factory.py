@@ -72,7 +72,13 @@ class SymbolicFormulaFactory(DeepLogFormulaFactory[str]):
         return f"{lhs} {operator} {rhs}"
 
     def create_unary_node(self, operator: str, operand: str) -> str:
-        """Return ``operator operand``."""
+        """Return ``operator operand``, parenthesising an operand that needs it.
+
+        An operand with a space at the top level, such as a binary operation or
+        an aggregation, is wrapped so the prefix operator applies to the whole
+        operand rather than to its first part.
+        """
+        operand = f"({operand})" if _needs_wrap(operand) else operand
         return f"{operator} {operand}"
 
     def create_atom(self, atom: Symbol) -> str:
