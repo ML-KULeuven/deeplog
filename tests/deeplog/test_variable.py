@@ -30,6 +30,14 @@ def test_domain_of_accepts_symbols_strings_and_numbers():
     assert Domain.of(["a", ("b",), 3]).values == (("a",), ("b",), ("3",))
 
 
+def test_a_symbolic_domain_refuses_a_value_named_twice():
+    """A value's position is its identity, so a repeated value has two positions."""
+    with pytest.raises(ValueError, match="holds a twice"):
+        Domain.of(["a", "b", "a"])
+    with pytest.raises(ValueError, match="holds 1 twice"):
+        Domain.of([1, 2, "1"])
+
+
 def test_a_value_outside_the_domain_raises():
     with pytest.raises(ValueError, match="not a value of this domain"):
         Domain.of(["a", "b"]).index(("c",))
