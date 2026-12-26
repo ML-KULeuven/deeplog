@@ -41,7 +41,12 @@ class Domain(ABC):
 
     @staticmethod
     def of(values: Iterable[Symbol | str | int]) -> Domain:
-        """A domain of named values, in the given order."""
+        """A domain of named values, in the given order.
+
+        Raises:
+            ValueError: If a value occurs more than once, since each value's
+                position in the domain is its identity.
+        """
         return SymbolicDomain(
             tuple(
                 to_symbol(value if isinstance(value, str | tuple) else str(value))
@@ -121,6 +126,21 @@ class SymbolicDomain(Domain):
     """
 
     names: tuple[Symbol, ...]
+
+    def __post_init__(self) -> None:
+        """Refuse a value named twice, which would give it two positions.
+
+        Raises:
+            ValueError: If a value occurs more than once in ``names``.
+        """
+        seen: set[Symbol] = set()
+        for name in self.names:
+            if name in seen:
+                raise ValueError(
+                    f"The symbolic domain holds {symbol_to_pretty_string(name)} "
+                    "twice, so that value has no single position."
+                )
+            seen.add(name)
 
     def __len__(self) -> int:
         """The number of values in the domain."""

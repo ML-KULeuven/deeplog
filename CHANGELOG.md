@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **A symbolic domain cannot hold a value twice** (#15). `Domain.of(["a", "a"])` was accepted, although a value's position in the domain is its identity: `index` returned the first position, so `forall(X): =(X,a)_boolean` over that domain was false even though every position held `a`. `SymbolicDomain` now refuses a repeated value when the domain is created, naming the value, as a tensor domain does for a repeated number. Unique domains and the values their formulas compute are unchanged.
+
 ## [5.3.2] - 2026-12-22
 
 ### Fixed
