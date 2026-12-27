@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **A quoted atom keeps its commas, semicolons and clause functor** (#11). `str_to_rule("label('x, y').")` read the quoted atom as two arguments, `str_to_rule("q :- label('x :- y').")` raised `ValueError: too many values to unpack (expected 2)`, and `p('a; b', c).` split on the semicolon. `bracket_aware_split` tracked brackets but not quotes, and `parse_rule` split the clause with `str.split`, which ignores both. Both now keep a separator inside single- or double-quoted text together, respecting backslash escapes, so a quoted atom holding `,`, `;`, `:-` or `?-` stays one atom. A clause that holds its functor twice outside quotes now raises a `ValueError` naming the clause instead of the unpacking error.
+
 ## [5.3.2] - 2026-12-22
 
 ### Fixed

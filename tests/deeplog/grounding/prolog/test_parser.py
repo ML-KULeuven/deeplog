@@ -5,6 +5,7 @@ import pytest
 
 from deeplog import parse_symbol
 from deeplog.grounding.prolog import split_list
+from deeplog.grounding.prolog import str_to_rule
 from deeplog.grounding.prolog import str_to_rules
 from deeplog.grounding.prolog import symbol_to_prolog_str
 from deeplog.grounding.prolog.parser import iter_clauses
@@ -46,6 +47,30 @@ def test_a_label_operator_inside_an_argument_parses():
     """``::`` is an ordinary binary term, wherever it appears."""
     (rule,) = str_to_rules("p(a::b).")
     assert rule[1] == ("p", ("::", ("a",), ("b",)))
+
+
+def test_a_quoted_atom_is_not_split_on_a_comma_or_the_clause_functor():
+    """A quoted atom holds any character: a comma or ``:-`` in it is part of the atom."""
+    assert str_to_rule("label('x, y').") == (
+        ":-",
+        ("label", ("'x, y'",)),
+        ("true",),
+    )
+    assert str_to_rule("q :- label('x :- y').") == (
+        ":-",
+        ("q",),
+        ("label", ("'x :- y'",)),
+    )
+    assert str_to_rule("p('a; b', c).") == (
+        ":-",
+        ("p", ("'a; b'",), ("c",)),
+        ("true",),
+    )
+
+
+def test_a_clause_holding_the_functor_twice_is_refused():
+    with pytest.raises(ValueError, match=r"holds :- twice"):
+        str_to_rule("q :- a :- b.")
 
 
 def test_every_anonymous_variable_is_a_variable_of_its_own():
