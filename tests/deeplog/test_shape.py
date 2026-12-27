@@ -117,6 +117,56 @@ def test_to_dict_prints_readably():
     assert str(result) == "{a: 0.5, b: 0}"
 
 
+def _autograd_node_count(tensors):
+    seen = set()
+    stack = [tensor.grad_fn for tensor in tensors if tensor.grad_fn is not None]
+    while stack:
+        node = stack.pop()
+        if node not in seen:
+            seen.add(node)
+            stack.extend(
+                next_node
+                for next_node, _ in node.next_functions
+                if next_node is not None
+            )
+    return len(seen)
+
+
+def test_to_dict_backward_is_linear_in_symbols():
+    """Entries of one tensor share a single split, so backward adds no node per symbol."""
+    shape = SymTensor([f"value({i})" for i in range(64)])
+    out = torch.rand(3, 64, requires_grad=True)
+    entries = to_dict(out * 1.0, shape)
+    assert len(entries) == 64
+    assert len({id(entry.grad_fn) for entry in entries.values()}) == 1
+    assert _autograd_node_count(entries.values()) <= 4
+    sum(entry.sum() for entry in entries.values()).backward()
+    assert torch.equal(out.grad, torch.ones_like(out))
+
+
+def test_to_dict_keeps_trailing_dimensions_on_entries():
+    """A symbol can name a sub-tensor: dims after the symbolic ones stay on each entry."""
+    shape = SymTensor([[a, b], [c, d]])
+    out = torch.arange(2 * 2 * 2 * 3.0).reshape(2, 2, 2, 3).requires_grad_(True)
+    entries = to_dict(out, shape)
+    for key, idx in ((a, (0, 0)), (b, (0, 1)), (c, (1, 0)), (d, (1, 1))):
+        assert entries[key].shape == (2, 3)
+        assert torch.equal(entries[key], out[(slice(None), *idx)])
+    entries[d].sum().backward()
+    expected = torch.zeros_like(out)
+    expected[:, 1, 1] = 1.0
+    assert torch.equal(out.grad, expected)
+
+
+def test_to_dict_scalar_shape_keeps_the_tensor():
+    out = torch.arange(6.0).reshape(2, 3).requires_grad_(True)
+    entries = to_dict(out, SymTensor(a))
+    assert list(entries) == [a]
+    assert entries[a].shape == (2, 3)
+    entries[a].sum().backward()
+    assert torch.equal(out.grad, torch.ones_like(out))
+
+
 # --- Algebraic structure of a shape ---
 
 

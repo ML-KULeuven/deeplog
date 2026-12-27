@@ -320,7 +320,8 @@ def to_dict(tensors: torch.Tensor | Sequence[torch.Tensor], shape: Shape) -> Sym
     symbol maps to its entry with the batch dimension preserved —
     ``to_dict(module(x), module.get_output_shape())`` reads a module's output
     by name. The result is a :class:`SymbolDict`, a plain dict that prints
-    readably.
+    readably. A tensor of several symbols is split with one ``unbind``, so
+    backward through its entries is linear in the number of symbols.
 
     Raises :class:`ShapeMismatchException` when the tensors do not conform to
     ``shape`` and ``ValueError`` when ``shape`` names the same symbol twice.
@@ -335,9 +336,11 @@ def to_dict(tensors: torch.Tensor | Sequence[torch.Tensor], shape: Shape) -> Sym
     symtensors = (shape,) if isinstance(shape, SymTensor) else shape
     result = SymbolDict()
     for tensor, symtensor in zip(args, symtensors, strict=True):
-        for idx in np.ndindex(symtensor.sym_shape):
+        dims = symtensor.sym_shape
+        columns = tensor.flatten(1, len(dims)).unbind(1) if dims else (tensor,)
+        for idx, column in zip(np.ndindex(dims), columns, strict=True):
             symbol = cast(Symbol, symtensor[idx])
             if symbol in result:
                 raise ValueError(f"Shape names the symbol twice: {symbol}")
-            result[symbol] = tensor[(slice(None), *idx)]
+            result[symbol] = column
     return result
