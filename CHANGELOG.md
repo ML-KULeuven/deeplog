@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Prolog comments are skipped when a program is split into clauses** (#5). `str_to_rules` dropped lines starting with `#` only, so a `%` line comment or a `/* ... */` block comment became part of the next clause: `% a comment\nq.` read as the fact `% a comment q`, `q. % a comment\nr.` lost `r`, and a comment holding a period, comma or bracket could change the clauses or raise `ValueError`. `iter_clauses` now strips `%` comments and replaces a `/* ... */` block comment with a space before splitting, leaving a marker inside single- or double-quoted text alone as before (backslash escapes respected). A block comment that is never closed raises `ValueError` instead of swallowing the rest of the program.
+
 ## [5.3.2] - 2026-12-22
 
 ### Fixed

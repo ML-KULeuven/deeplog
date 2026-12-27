@@ -33,6 +33,54 @@ def test_comments_and_blank_lines_are_skipped():
     assert len(rules) == 2
 
 
+@pytest.mark.parametrize(
+    ("code", "clauses"),
+    [
+        ("% a comment\nq.", ["q."]),
+        ("/* a comment */\nq.", ["q."]),
+        ("q. % a comment\nr.", ["q.", "r."]),
+        ("q. /* a. b, (c */ r.", ["q.", "r."]),
+        ("q :- /* why */ r.", ["q :- r."]),
+        ("q. /* two\nlines */ r.", ["q.", "r."]),
+    ],
+    ids=[
+        "line comment",
+        "block comment",
+        "line comment after a clause",
+        "block comment holding punctuation",
+        "block comment inside a clause",
+        "block comment across lines",
+    ],
+)
+def test_prolog_comments_are_skipped(code, clauses):
+    """SWI-Prolog's ``%`` and ``/* ... */`` comments are not part of a clause."""
+    assert list(iter_clauses(code)) == clauses
+
+
+def test_a_program_with_prolog_comments_parses_as_without_them():
+    program = "% a comment\nq. /* another */ r :- q. % trailing\n"
+    assert tuple(str_to_rules(program)) == tuple(str_to_rules("q. r :- q."))
+
+
+def test_a_comment_marker_inside_quoted_text_is_kept():
+    """``%`` and ``/*`` inside quoted text are text, not comment markers."""
+    (rule,) = str_to_rules("p('100%').")
+    assert rule[1] == ("p", ("'100%'",))
+    (rule,) = str_to_rules("p('it\\'s 100%').")
+    assert rule[1] == ("p", ("'it\\'s 100%'",))
+    (rule,) = str_to_rules('p("50% /* not a comment").')
+    assert rule[1] == ("p", ('"50% /* not a comment"',))
+
+
+def test_a_block_comment_must_be_closed():
+    with pytest.raises(ValueError, match="block comment starting '/\\* open'"):
+        list(iter_clauses("q. /* open"))
+
+
+def test_a_hash_line_inside_a_block_comment_does_not_end_it():
+    assert list(iter_clauses("/* note\n# still the comment */\nq.")) == ["q."]
+
+
 def test_a_clause_without_its_full_stop_is_refused():
     with pytest.raises(ValueError, match="'b' does not end in a full stop"):
         tuple(str_to_rules("a. b"))
