@@ -8,6 +8,9 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from ...algebraic import DeMorganAlgebra
+from ...module.reshape import construct_transformation
+from ...module.wrappers import WrappedModule
+from ...shape import SymTensor
 from ..backends import select_backend
 from ..circuit import labelled_by
 from ..split import find_cuts
@@ -36,8 +39,20 @@ def to_module(
                  walked (:mod:`deeplog.circuit.split`).
 
     Returns:
-        A DeepLogModule wrapping the circuit as a torch module.
+        A DeepLogModule wrapping the circuit as a torch module. Without
+        ``roots`` it is an empty module, as ``Compiler().compile({})`` returns.
     """
+    # Klay aborts the process when its circuit has no root, and no backend has
+    # anything to evaluate, so an empty output set lowers without reaching it.
+    if not roots:
+        empty = SymTensor([])
+        return WrappedModule(
+            construct_transformation(empty, empty),
+            empty,
+            empty,
+            name=circuit.name,
+        )
+
     # Every root output is a value of the circuit's algebra: a name without a
     # label is labelled here, once, for both backends, which each read their
     # output names only from ``roots.values()``.
