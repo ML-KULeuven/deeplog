@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Two ground disjunctions over one predicate are two variables** (#9). `0.3::d(1); 0.7::d(2).` and `0.5::d(3); 0.5::d(4).` both read their branches as values of the variable `d`, and `_disjunction` gave both the same binder `_d(_)`. A proof using a branch of each then tested `d(1)` and `d(3)` against the one variable left after the second replaced the first, and compilation raised `ValueError: 3 is not a value of the domain of =/2's argument 2`. A variable whose binder is already taken now gets one naming the first value of its domain, so `q :- d(1), d(3).` gives 0.3 * 0.5 = 0.15. Variables whose occurrences differ, such as `d(a,1); d(a,2)` and `d(b,3); d(b,4)`, keep their binders as before.
+
 ## [5.3.2] - 2026-12-22
 
 ### Fixed
