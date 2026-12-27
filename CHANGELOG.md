@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **`to_dict` splits a tensor once, so backward through its entries is linear in the number of symbols** (#17). `to_dict` selected each symbol separately (`tensor[(slice(None), *idx)]`), so backward through the entries of an `N`-symbol tensor built `N` selection nodes, each giving a gradient the size of the whole output. It now flattens the symbolic dimensions and calls `unbind` once: the entries share one split node and backward is linear in `N`. Entries, key order, shape checks and gradients are unchanged, and each entry keeps any dimensions after the symbolic ones.
+
 ## [5.3.2] - 2026-12-22
 
 ### Fixed
