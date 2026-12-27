@@ -17,7 +17,8 @@ def bracket_aware_split(
     s: str, split_str: str, l_bracket: str = "([", r_bracket: str = ")]"
 ) -> Iterable[str]:
     """
-    A simple function that performs similar to the string split function, but does not split when it is inside brackets.
+    A simple function that performs similar to the string split function, but does not split when it is inside brackets
+    or quotes.
     :param s: The string to split.
     :param split_str:  The string to split on, of one or more characters.
     :param l_bracket: The left-handed brackets to take into account.
@@ -27,13 +28,23 @@ def bracket_aware_split(
     depth = 0
     start = 0
     position = 0
+    quote: str | None = None
     while position < len(s):
+        if quote is not None:
+            if s[position] == "\\":
+                position += 1
+            elif s[position] == quote:
+                quote = None
+            position += 1
+            continue
         if depth == 0 and s.startswith(split_str, position):
             yield s[start:position]
             position += len(split_str)
             start = position
             continue
-        if s[position] in l_bracket:
+        if s[position] in "'\"":
+            quote = s[position]
+        elif s[position] in l_bracket:
             depth += 1
         elif s[position] in r_bracket:
             depth -= 1

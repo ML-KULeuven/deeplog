@@ -284,16 +284,23 @@ def parse_rule(
     ... with names the clause does not already use.
 
     Raises:
-        ValueError: If ``line`` does not end in a full stop.
+        ValueError: If ``line`` does not end in a full stop, or holds its
+            functor more than once.
     """
     if not line.endswith("."):
         raise ValueError(f"The clause {line!r} does not end in a full stop.")
     line = line[:-1]
-    functor = "?-" if "?-" in line else ":-"
+    functor = ":-"
     head_str = line
     body_str = ""
-    if functor in line:
-        head_str, body_str = line.split(functor)
+    for candidate in ("?-", ":-"):
+        parts = list(bracket_aware_split(line, candidate))
+        if len(parts) > 2:
+            raise ValueError(f"The clause {line + '.'!r} holds {candidate} twice.")
+        if len(parts) == 2:
+            functor = candidate
+            head_str, body_str = parts
+            break
     head = list(parse_atoms(head_str, ";", atom_parser))
     body = list(parse_atoms(body_str, ",", atom_parser))
     return _name_anonymous_variables(create_rule(head, body, functor))

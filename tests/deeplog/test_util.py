@@ -31,3 +31,18 @@ def test_bracket_aware_split_splits_on_a_separator_outside_brackets():
         "b(c :- d), [e :- f]",
     ]
     assert list(bracket_aware_split("f(a,b),c", ",")) == ["f(a,b)", "c"]
+
+
+def test_bracket_aware_split_keeps_a_separator_inside_quotes():
+    assert list(bracket_aware_split("label('x, y'), b", ",")) == [
+        "label('x, y')",
+        " b",
+    ]
+    assert list(bracket_aware_split("q :- label('x :- y')", ":-")) == [
+        "q ",
+        " label('x :- y')",
+    ]
+    assert list(bracket_aware_split(r"'it\'s, here', b", ",")) == [
+        r"'it\'s, here'",
+        " b",
+    ]
