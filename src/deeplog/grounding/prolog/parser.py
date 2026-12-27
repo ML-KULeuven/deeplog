@@ -317,6 +317,53 @@ def str_to_rule(line: str) -> RuleType:
     return parse_rule(line)
 
 
+def _strip_comments(code: str) -> str:
+    """Remove comments from Prolog source text, leaving quoted text as it is.
+
+    ``#`` at the start of a line comments out the line, ``%`` comments out the
+    rest of its line, and a ``/* ... */`` block comment is replaced by a space
+    so the text around it stays apart. A comment marker inside single- or
+    double-quoted text is text, with backslash escapes respected.
+
+    Raises:
+        ValueError: If a block comment is not closed with ``*/``.
+    """
+    parts: list[str] = []
+    start = 0
+    position = 0
+    length = len(code)
+    while position < length:
+        char = code[position]
+        if char in "'\"":
+            position += 1
+            while position < length and code[position] != char:
+                position += 2 if code[position] == "\\" else 1
+            position += 1
+        elif char == "%" or (
+            char == "#"
+            and not code[code.rfind("\n", 0, position) + 1 : position].strip()
+        ):
+            parts.append(code[start:position])
+            newline = code.find("\n", position)
+            position = length if newline == -1 else newline
+            start = position
+        elif code.startswith("/*", position):
+            end = code.find("*/", position + 2)
+            if end == -1:
+                snippet = code[position : position + 20]
+                raise ValueError(
+                    f"The block comment starting {snippet!r} is not closed with '*/'."
+                )
+            parts.append(code[start:position])
+            parts.append(" ")
+            position = end + 2
+            start = position
+        else:
+            position += 1
+    parts.append(code[start:])
+    return "".join(parts)
+
+
 def iter_clauses(code: str) -> Iterable[str]:
     """Split source text into ``.``-terminated clause strings.
 
@@ -324,12 +371,12 @@ def iter_clauses(code: str) -> Iterable[str]:
     whitespace or the end of the text, so floats (``0.8::a``) and periods
     inside argument positions never split. Clauses may share a line or span
     several lines (newlines inside a clause are folded to spaces). ``#``
-    comment lines are skipped. A trailing fragment without its terminator is
-    yielded as it is, and :func:`parse_rule` refuses it.
+    comment lines, ``%`` line comments and ``/* ... */`` block comments are
+    skipped; a comment marker inside a quoted atom or string is text. A
+    trailing fragment without its terminator is yielded as it is, and
+    :func:`parse_rule` refuses it.
     """
-    text = "\n".join(
-        line for line in code.split("\n") if not line.lstrip().startswith("#")
-    )
+    text = _strip_comments(code)
     depth, start = 0, 0
     for i, char in enumerate(text):
         if char in "([{":
