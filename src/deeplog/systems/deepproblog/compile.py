@@ -144,11 +144,14 @@ class _Lifting:
         """
         self._labels = result.labels
         self._variables: dict[Symbol, _Variable] = {}
+        binders: set[Symbol] = set()
         for variable, occurrences in result.variables.items():
             (occurrence,) = occurrences
-            self._add(
-                _disjunction(variable.name, variable.domain, occurrence, self._labels)
+            disjunction = _disjunction(
+                variable.name, variable.domain, occurrence, self._labels, binders
             )
+            binders.add(disjunction.binder)
+            self._add(disjunction)
         #: What each proof node became, by id, beside the node, which keeps its id.
         self._lifted: dict[int, tuple[FormulaNode, FormulaNode]] = {}
         #: Every node made, by what it is made of, which interns it.
@@ -310,19 +313,27 @@ def _disjunction(
     domain: Domain,
     occurrence: Symbol,
     labels: dict[Symbol, Symbol],
+    taken_binders: set[Symbol],
 ) -> _Variable:
     """The variable of an annotated disjunction: which of its values holds.
 
     Its factor is the atom asserting a value, with the binder in the value's
     position, or, where the values are unrelated atoms, the variable's name
-    extended with the binder.
+    extended with the binder. Two disjunctions can share a name and occurrence
+    with disjoint domains (``d(1); d(2).`` beside ``d(3); d(4).``); each is a
+    variable of its own, so a binder already in ``taken_binders`` names the
+    variable's first value to stay distinct.
     """
     atoms = {apply_substitution(occurrence, {OPEN: v}): v for v in domain.values}
     if occurrence == OPEN:
-        binder = ("_" + symbol_to_pretty_string(name),)
+        binder = _unique_binder(
+            ("_" + symbol_to_pretty_string(name),), domain, taken_binders
+        )
         factor = (*name, binder)
     else:
-        binder = ("_" + symbol_to_pretty_string(occurrence),)
+        binder = _unique_binder(
+            ("_" + symbol_to_pretty_string(occurrence),), domain, taken_binders
+        )
         factor = apply_substitution(occurrence, {OPEN: binder})
     return _Variable(
         binder,
@@ -331,6 +342,21 @@ def _disjunction(
         atoms,
         tuple(_label(labels.get(atom, atom)) for atom in atoms),
     )
+
+
+def _unique_binder(
+    binder: Symbol, domain: Domain, taken_binders: set[Symbol]
+) -> Symbol:
+    """``binder``, or one naming the domain's first value when it is taken."""
+    if binder not in taken_binders:
+        return binder
+    stem = f"{binder[0]}_{symbol_to_pretty_string(domain.values[0])}"
+    candidate = (stem,)
+    suffix = 2
+    while candidate in taken_binders:
+        candidate = (f"{stem}_{suffix}",)
+        suffix += 1
+    return candidate
 
 
 def _label(label: Symbol) -> _Label:

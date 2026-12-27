@@ -419,6 +419,37 @@ def test_a_disjunction_the_proofs_reach_in_part_is_weighed_whole(builder):
 
 
 @pytest.mark.parametrize(
+    "program, names",
+    [
+        (
+            "0.3::d(1); 0.7::d(2).\n0.5::d(3); 0.5::d(4).\n"
+            "q :- d(1), d(3).\n?- q.\n?- d(1).\n?- d(3).",
+            {("d",)},
+        ),
+        (
+            "0.3::d(a,1); 0.7::d(a,2).\n0.5::d(b,3); 0.5::d(b,4).\n"
+            "q :- d(a,1), d(b,3).\n?- q.\n?- d(a,1).\n?- d(b,3).",
+            {("d", ("a",)), ("d", ("b",))},
+        ),
+    ],
+    ids=["no fixed argument", "fixed argument"],
+)
+def test_two_disjunctions_over_one_predicate_choose_independently(program, names):
+    """Disjunctions with disjoint values are two variables, even when both read as ``d``.
+
+    ``d(1); d(2).`` beside ``d(3); d(4).`` names both ``d``; each keeps its own
+    binder and domain, so a proof using a branch of each counts both choices
+    instead of one variable failing to hold a value of the other's domain.
+    """
+    result = Solver(SimpleGrounder()).get_query_result(tuple(str_to_rules(program)))
+
+    assert len(result.variables) == 2
+    assert {variable.name for variable in result.variables} == names
+    module = compile_to_module(result, Compiler())
+    torch.testing.assert_close(module(), torch.tensor([[0.15, 0.3, 0.5]]))
+
+
+@pytest.mark.parametrize(
     "builder",
     [None, enumeration, sampling(40_000)],
     ids=["counted", "enumeration", "sampling"],
