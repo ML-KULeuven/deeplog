@@ -2,6 +2,8 @@
 """Tests for the Circuit class."""
 
 import math
+import subprocess
+import sys
 
 import pytest
 import torch
@@ -419,6 +421,37 @@ class TestCircuitToModule:
         output = module(torch.tensor([[1.0]], dtype=torch.float32))
 
         assert output[0].item() == pytest.approx(1.0)
+
+
+class TestToModuleWithoutRoots:
+    """A circuit lowered with no outputs is an empty module, not a crash."""
+
+    @pytest.mark.parametrize("structure", ["probability", "lukasiewicz"])
+    def test_to_module_with_no_roots_returns_an_empty_module(self, structure):
+        """Klay aborts the process on a circuit with no root, so lower it first.
+
+        Run in a subprocess: on the unfixed code the Klay case ends the
+        interpreter instead of failing an assertion.
+        """
+        script = (
+            "from deeplog.circuit import Circuit\n"
+            f"module = Circuit({structure!r}).to_module({{}})\n"
+            "output = module()\n"
+            "print(\n"
+            "    module.get_input_shape(),\n"
+            "    module.get_output_shape(),\n"
+            "    tuple(output.shape),\n"
+            ")\n"
+        )
+        result = subprocess.run(  # noqa: S603 - fixed interpreter and literal script
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "[] [] (1, 0)"
 
 
 class TestLogProbabilityStructure:

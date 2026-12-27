@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **`Circuit.to_module({})` no longer crashes the interpreter.** Klay segfaults when its circuit has no root output, so lowering a circuit with an empty `roots` mapping, such as one built for a query with no answers, ended the process with a segmentation fault (an access violation on Windows). A circuit without outputs now lowers to an empty module with empty input and output shapes, as `Compiler().compile({})` returns, without calling either backend. (#8)
+
 ## [5.3.2] - 2026-12-22
 
 ### Fixed
