@@ -188,10 +188,12 @@ class SimpleGrounder(PrologGrounder):
                 continue
             unified, mgu = unification
             goal_variables = set(get_term_variables(goal))
-            answer_substitution = {k: v for k, v in mgu.items() if k in goal_variables}
             if is_fact(clause):
                 # An open predicate's facts are leaves; a defined predicate's
                 # (deterministic) facts contribute ``true`` and collapse away.
+                answer_substitution = {
+                    k: v for k, v in mgu.items() if k in goal_variables
+                }
                 formula = builder.leaf(unified) if is_open else builder.get_true()
                 yield answer_substitution, formula
             else:
@@ -213,11 +215,9 @@ class SimpleGrounder(PrologGrounder):
                                 "not ground after proving its rule body."
                             )
                         f = builder.conjoin(f, builder.leaf(head_instance))
+                    chained = chain_substitution(mgu, sub)
                     yield (
-                        {
-                            apply_substitution(k, sub): apply_substitution(v, sub)
-                            for k, v in answer_substitution.items()
-                        },
+                        {k: v for k, v in chained.items() if k in goal_variables},
                         f,
                     )
 
