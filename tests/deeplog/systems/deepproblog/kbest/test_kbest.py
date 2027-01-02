@@ -757,3 +757,76 @@ def test_naf_over_non_categorical_still_works():
     result = KBestJanusGrounder(k=10).get_query_result(program)
     assert ("q",) in result.formulas
     assert "not p_boolean" in str(result.formulas[("q",)])
+
+
+def test_evaluator_called_at_most_once_per_label_during_search():
+    """Scalar probabilities of neural labels are cached across the k-best search."""
+    code = """
+    p0(0)::d(0,0); p0(1)::d(0,1); p0(2)::d(0,2).
+    p1(0)::d(1,0); p1(1)::d(1,1); p1(2)::d(1,2).
+    p2(0)::d(2,0); p2(1)::d(2,1); p2(2)::d(2,2).
+    total(S) :- d(0,A), d(1,B), d(2,C), S is A + B + C.
+    ?- total(3).
+    """
+    program = tuple(str_to_rules(code))
+    probs = {
+        ("p0", ("0",)): 0.2,
+        ("p0", ("1",)): 0.5,
+        ("p0", ("2",)): 0.3,
+        ("p1", ("0",)): 0.1,
+        ("p1", ("1",)): 0.6,
+        ("p1", ("2",)): 0.3,
+        ("p2", ("0",)): 0.2,
+        ("p2", ("1",)): 0.4,
+        ("p2", ("2",)): 0.4,
+    }
+    calls: dict[object, int] = {}
+
+    def counting_evaluator(label):
+        calls[label] = calls.get(label, 0) + 1
+        return probs[label]
+
+    result = KBestJanusGrounder(k=3).get_query_result(
+        program, evaluator=counting_evaluator
+    )
+    assert set(result.formulas.keys()) == {("total", ("3",))}
+    assert calls
+    assert all(count == 1 for count in calls.values())
+
+
+def test_abandoned_branches_do_not_pollute_labels_or_variables():
+    """Facts only touched on losing branches stay out of result labels and variables."""
+    code = """
+    0.8::win(a); 0.2::win(b).
+    0.1::lose(x); 0.1::lose(y).
+    0.05::unused_bool.
+    q :- win(a).
+    q :- lose(x), unused_bool.
+    ?- q.
+    """
+    program = tuple(str_to_rules(code))
+    result = KBestJanusGrounder(k=1).get_query_result(program)
+    assert str(_single_formula(result)) == "win(a)_boolean"
+    assert ("unused_bool",) not in result.labels
+    assert ("lose", ("x",)) not in result.labels
+    assert ("lose", ("y",)) not in result.labels
+    # Sibling branches of the winning AD are still registered for compilation.
+    assert ("win", ("a",)) in result.labels
+    assert ("win", ("b",)) in result.labels
+    (variable,) = result.variables
+    assert variable.domain.values == (("win", ("a",)), ("win", ("b",)))
+
+
+def test_deferred_materialization_keeps_query_without_proof_clean():
+    """A failing ground query produces FALSE without leaking explored facts."""
+    code = """
+    0.7::a(1).
+    0.6::a(2).
+    q :- a(1), a(3).
+    ?- q.
+    """
+    program = tuple(str_to_rules(code))
+    result = KBestJanusGrounder(k=2).get_query_result(program)
+    assert result.formulas == {("q",): FALSE}
+    assert result.labels == {}
+    assert result.variables == {}
