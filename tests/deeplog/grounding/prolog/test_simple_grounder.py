@@ -344,3 +344,59 @@ def test_an_answer_two_clauses_prove_is_proved_by_either(grounder):
         program, parse_symbol("a"), open_predicates={("b", 0), ("c", 0)}
     )
     assert result == {("a",): BinaryOp(BOOLEAN.sum, leaf("b"), leaf("c"))}
+
+
+@pytest.mark.parametrize("grounder", _grounders())
+def test_nested_variable_bindings_survive_rule_calls(grounder):
+    """Variables nested inside compound terms or lists stay bound after a rule call."""
+    program = tuple(
+        str_to_rules(
+            """
+            a(1).
+            a(2).
+            q(f(1)).
+            p(Z) :- q(Z).
+            r(X) :- p(f(X)), a(X).
+            """
+        )
+    )
+    result = grounder.ground(program, parse_symbol("r(X)"), open_predicates={("a", 1)})
+    assert set(result) == {parse_symbol("r(1)")}
+    assert result[parse_symbol("r(1)")] == leaf("a(1)")
+
+
+@pytest.mark.parametrize("grounder", _grounders())
+def test_direct_query_with_variables_inside_lists_and_terms(grounder):
+    """Query variables inside lists or nested functors are bound by rule bodies."""
+    program = tuple(
+        str_to_rules(
+            """
+            check([1, 2]).
+            wrap(L) :- check(L).
+            deep_fact(g(f(a, h(b)))).
+            deep(T) :- deep_fact(T).
+            """
+        )
+    )
+    assert set(grounder.ground(program, parse_symbol("wrap([X, Y])"))) == {
+        parse_symbol("wrap([1, 2])")
+    }
+    assert set(grounder.ground(program, parse_symbol("deep(g(f(X, h(Y))))"))) == {
+        parse_symbol("deep(g(f(a, h(b))))")
+    }
+
+
+@pytest.mark.parametrize("grounder", _grounders())
+def test_shared_goal_variable_inside_compound_term_stays_bound(grounder):
+    """When MGU maps X -> f(Y) and the body binds Y, both X and Y stay bound."""
+    program = tuple(
+        str_to_rules(
+            """
+            val(1).
+            pair(Z, Z) :- Z = f(Y), val(Y).
+            """
+        )
+    )
+    assert set(grounder.ground(program, parse_symbol("pair(X, f(Y))"))) == {
+        parse_symbol("pair(f(1), f(1))")
+    }
